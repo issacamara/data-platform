@@ -1,0 +1,11 @@
+services:
+  ranger:
+    image: ${RANGER_IMAGE:?build the Ranger Admin image}
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    entrypoint: ["/bin/bash", "/config/start.sh"]
+    ports: ["6080:6080"]
+    volumes:
+      - ./start.sh:/config/start.sh:ro
+      - ./install-overrides.properties:/config/install-overrides.properties:ro

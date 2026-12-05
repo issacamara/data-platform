@@ -1,0 +1,26 @@
+name: Ranger and Trino integration smoke test
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/access-smoke.yml
+      - deploy/ansible/install-access.yml
+      - deploy/compose/ranger/**
+      - deploy/compose/trino/**
+      - deploy/tests/access-smoke.sh
+      - images/ranger/**
+
+permissions:
+  contents: read
+
+jobs:
+  access-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify the Trino allow and deny decisions with Ranger
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends apache2-utils
+          bash deploy/tests/access-smoke.sh

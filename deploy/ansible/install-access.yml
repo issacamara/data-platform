@@ -1,0 +1,211 @@
+---
+- name: Install Ranger Admin and configure analyst policy
+  hosts: ranger
+  gather_facts: false
+  become: true
+  vars:
+    demo_dns_suffix: "{{ lookup('ansible.builtin.env', 'TF_VAR_zone') }}.c.{{ lookup('ansible.builtin.env', 'TF_VAR_project') }}.internal"
+    access_passwords: "{{ lookup('ansible.builtin.env', 'DEMO_ACCESS_PASSWORDS') | from_json }}"
+    database_passwords: "{{ lookup('ansible.builtin.env', 'DEMO_DATABASE_PASSWORDS') | from_json }}"
+    dockerfile: ../../images/ranger/Dockerfile
+    ranger_image: "data-platform/ranger:{{ lookup('ansible.builtin.file', dockerfile) | hash('sha256') }}"
+  tasks:
+    - name: Protect Ranger configuration
+      ansible.builtin.file:
+        path: /opt/platform
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Check for the pinned Ranger image
+      ansible.builtin.command: "docker image inspect {{ ranger_image }}"
+      register: ranger_image_check
+      changed_when: false
+      failed_when: ranger_image_check.rc not in [0, 1]
+
+    - name: Build Ranger Admin if the pinned image is missing
+      when: ranger_image_check.rc != 0
+      block:
+        - name: Install Docker Buildx
+          ansible.builtin.apt:
+            name: docker-buildx
+            update_cache: true
+            cache_valid_time: 3600
+
+        - name: Build Ranger from the verified Apache distribution
+          ansible.builtin.command:
+            cmd: "timeout --kill-after=10s 10m docker buildx build --load --progress=plain --tag {{ ranger_image }} -"
+            stdin: "{{ lookup('ansible.builtin.file', dockerfile) }}"
+
+    - name: Set the local Ranger image reference
+      ansible.builtin.copy:
+        content: "RANGER_IMAGE={{ ranger_image }}\n"
+        dest: /opt/platform/.env
+        mode: '0600'
+
+    - name: Copy Ranger service files
+      ansible.builtin.copy:
+        src: "../compose/ranger/{{ item }}"
+        dest: "/opt/platform/{{ item }}"
+        mode: '0644'
+      loop: [compose.yaml, start.sh, seed-policies.py]
+
+    - name: Render protected Ranger installation properties
+      ansible.builtin.template:
+        src: ../compose/ranger/install-overrides.properties.j2
+        dest: /opt/platform/install-overrides.properties
+        mode: '0444'
+      no_log: true
+
+    - name: Start Ranger Admin
+      ansible.builtin.command:
+        cmd: docker compose up -d --force-recreate ranger
+        chdir: /opt/platform
+
+    - name: Wait for the Ranger Admin API
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 6080
+        timeout: 240
+
+    - name: Register Trino and install the analyst policies
+      ansible.builtin.command:
+        argv:
+          - python3
+          - /opt/platform/seed-policies.py
+          - http://127.0.0.1:6080
+          - "dp-trino.{{ demo_dns_suffix }}"
+        stdin: "{{ access_passwords.ranger_admin }}"
+      register: ranger_policy_seed
+      until: ranger_policy_seed.rc == 0
+      retries: 6
+      delay: 5
+      changed_when: ranger_policy_seed.stdout is search('Created ')
+      no_log: true
+
+- name: Install Trino and verify both access decisions
+  hosts: trino
+  gather_facts: false
+  become: true
+  vars:
+    demo_dns_suffix: "{{ lookup('ansible.builtin.env', 'TF_VAR_zone') }}.c.{{ lookup('ansible.builtin.env', 'TF_VAR_project') }}.internal"
+    access_passwords: "{{ lookup('ansible.builtin.env', 'DEMO_ACCESS_PASSWORDS') | from_json }}"
+    trino_image: trinodb/trino@sha256:53ae4217c7cf8447d620ac5d84c3d1f5b1f60677d1fd369ee5b6572fb08bceae # 484 amd64
+    trino_smoke_command: >-
+      timeout --kill-after=5s 60s docker compose exec -T trino sh -ec
+      'IFS= read -r TRINO_PASSWORD; export TRINO_PASSWORD; exec trino
+      --server https://localhost:8443 --truststore-path /etc/trino/server.crt
+      --user analyst --password --output-format TSV --execute "$1"' sh
+  tasks:
+    - name: Install certificate and password file tools
+      ansible.builtin.apt:
+        name: [apache2-utils, openssl]
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Protect Trino configuration directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: /opt/platform, mode: '0700'}
+        - {path: /opt/platform/catalog, mode: '0755'}
+        - {path: /opt/platform/tls, mode: '0700'}
+
+    - name: Set pinned Trino image
+      ansible.builtin.copy:
+        content: "TRINO_IMAGE={{ trino_image }}\n"
+        dest: /opt/platform/.env
+        mode: '0600'
+
+    - name: Copy Trino service files
+      ansible.builtin.copy:
+        src: "../compose/trino/{{ item }}"
+        dest: "/opt/platform/{{ item }}"
+        mode: '0644'
+      loop: [compose.yaml, password-authenticator.properties, access-control.properties]
+
+    - name: Render the catalog and Ranger configuration
+      ansible.builtin.template:
+        src: "../compose/trino/{{ item.src }}"
+        dest: "/opt/platform/{{ item.dest }}"
+        mode: '0644'
+      loop:
+        - {src: telecom.properties.j2, dest: catalog/telecom.properties}
+        - {src: ranger-trino-security.xml.j2, dest: ranger-trino-security.xml}
+
+    - name: Render Trino server configuration
+      ansible.builtin.template:
+        src: ../compose/trino/config.properties.j2
+        dest: /opt/platform/config.properties
+        mode: '0444'
+      no_log: true
+
+    - name: Generate and retain the demo HTTPS key pair
+      ansible.builtin.shell: |
+        set -eu
+        umask 077
+        openssl req -x509 -newkey rsa:3072 -nodes -days 90 -subj '/CN=dp-trino' \
+          -addext "subjectAltName=DNS:localhost,DNS:dp-trino,DNS:dp-trino.$DNS_SUFFIX" \
+          -keyout server.key -out server.crt
+        cat server.key server.crt > server.pem
+        chmod 0444 server.pem server.crt
+      args:
+        chdir: /opt/platform/tls
+        creates: /opt/platform/tls/server.pem
+      environment:
+        DNS_SUFFIX: "{{ demo_dns_suffix }}"
+
+    - name: Build the analyst bcrypt password file
+      ansible.builtin.command:
+        cmd: htpasswd -nBi -C 10 analyst
+        stdin: "{{ access_passwords.analyst }}"
+      register: analyst_password_hash
+      no_log: true
+      changed_when: false
+
+    - name: Install the analyst password file
+      ansible.builtin.copy:
+        content: "{{ analyst_password_hash.stdout }}\n"
+        dest: /opt/platform/password.db
+        mode: '0444'
+      no_log: true
+
+    - name: Start Trino
+      ansible.builtin.command:
+        cmd: docker compose up -d --force-recreate trino
+        chdir: /opt/platform
+
+    - name: Wait for the Trino HTTPS listener
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 8443
+        timeout: 150
+
+    - name: Verify the analyst reads marker 42 through Trino
+      ansible.builtin.command:
+        cmd: '{{ trino_smoke_command }} "SELECT marker FROM telecom.install.allowed"'
+        chdir: /opt/platform
+        stdin: "{{ access_passwords.analyst }}"
+      register: trino_allowed
+      until: trino_allowed.rc == 0 and trino_allowed.stdout | trim == '42'
+      retries: 6
+      delay: 5
+      changed_when: false
+      no_log: true
+
+    - name: Verify Ranger explicitly denies the restricted table
+      ansible.builtin.command:
+        cmd: '{{ trino_smoke_command }} "SELECT marker FROM telecom.install.restricted"'
+        chdir: /opt/platform
+        stdin: "{{ access_passwords.analyst }}"
+      register: trino_restricted
+      failed_when: >-
+        trino_restricted.rc == 0 or 'Access Denied: Cannot select' not in trino_restricted.stderr
+        or 'install.restricted' not in trino_restricted.stderr
+      changed_when: false
+      no_log: true
