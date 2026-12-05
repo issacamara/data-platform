@@ -16,7 +16,7 @@
         test "$(lsblk -nro TYPE "$dev")" = disk
         fs=$(lsblk -dnro FSTYPE "$dev")
         if [ -z "$fs" ]; then
-          signatures=$(wipefs -n --noheadings -o TYPE "$dev")
+          signatures=$(wipefs --no-act --noheadings --output TYPE "$dev")
           test -z "$signatures"
           mkfs.ext4 "$dev"
           echo 'Formatted platform disk'
