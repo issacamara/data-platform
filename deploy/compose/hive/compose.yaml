@@ -1,0 +1,14 @@
+services:
+  hive:
+    image: ${HIVE_IMAGE:?build the Hive Metastore image}
+    pull_policy: never
+    restart: unless-stopped
+    environment:
+      SERVICE_NAME: metastore
+      DB_DRIVER: postgres
+      IS_RESUME: "true"
+      HIVE_CONF_DIR: /opt/hive/conf
+    volumes:
+      - ./hive-site.xml:/opt/hive/conf/hive-site.xml:ro
+      - ./core-site.xml:/opt/hadoop/etc/hadoop/core-site.xml:ro
+    ports: ["9083:9083"]

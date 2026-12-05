@@ -11,6 +11,10 @@ on:
         description: Install and verify Ozone after bootstrap
         type: boolean
         default: false
+      install_analytics:
+        description: Install Hive Metastore and verify Spark with Iceberg
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -23,7 +27,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: demo
-    timeout-minutes: 35
+    timeout-minutes: 60
     permissions:
       contents: read
       id-token: write
@@ -50,6 +54,7 @@ jobs:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
           INSTALL_CORE: ${{ inputs.install_core }}
           INSTALL_OZONE: ${{ inputs.install_ozone }}
+          INSTALL_ANALYTICS: ${{ inputs.install_analytics }}
           KAFKA_CLUSTER_ID: ${{ vars.KAFKA_CLUSTER_ID }}
-          DEMO_DATABASE_PASSWORDS: ${{ inputs.install_core && secrets.DEMO_DATABASE_PASSWORDS || '' }}
+          DEMO_DATABASE_PASSWORDS: ${{ (inputs.install_core || inputs.install_analytics) && secrets.DEMO_DATABASE_PASSWORDS || '' }}
         run: bash deploy/bootstrap.sh

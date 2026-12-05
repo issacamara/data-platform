@@ -1,0 +1,181 @@
+---
+- name: Build the Hive and Spark runtime images
+  hosts: hive:spark
+  gather_facts: false
+  become: true
+  vars:
+    dockerfile: "../../images/{{ inventory_hostname }}/Dockerfile"
+    image_tag: "data-platform/{{ inventory_hostname }}:{{ lookup('ansible.builtin.file', dockerfile) | hash('sha256') }}"
+  tasks:
+    - name: Protect service configuration
+      ansible.builtin.file:
+        path: /opt/platform
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Check for a previously built runtime image
+      ansible.builtin.command: "docker image inspect {{ image_tag }}"
+      register: runtime_image
+      changed_when: false
+      failed_when: runtime_image.rc not in [0, 1]
+
+    - name: Build the runtime image from pinned inputs
+      when: runtime_image.rc != 0
+      ansible.builtin.command:
+        cmd: "timeout --kill-after=10s 12m docker build --progress=plain --tag {{ image_tag }} -"
+        stdin: "{{ lookup('ansible.builtin.file', dockerfile) }}"
+
+    - name: Configure the role image
+      ansible.builtin.copy:
+        content: "{{ inventory_hostname | upper }}_IMAGE={{ image_tag }}\n"
+        dest: /opt/platform/.env
+        mode: '0600'
+
+    - name: Copy role Compose file
+      ansible.builtin.copy:
+        src: "../compose/{{ inventory_hostname }}/compose.yaml"
+        dest: /opt/platform/compose.yaml
+        mode: '0644'
+
+    - name: Set internal DNS suffix
+      ansible.builtin.set_fact:
+        demo_dns_suffix: "{{ lookup('ansible.builtin.env', 'TF_VAR_zone') }}.c.{{ lookup('ansible.builtin.env', 'TF_VAR_project') }}.internal"
+
+- name: Initialize and start Hive Metastore
+  hosts: hive
+  gather_facts: false
+  become: true
+  vars:
+    database_passwords: "{{ lookup('ansible.builtin.env', 'DEMO_DATABASE_PASSWORDS') | from_json }}"
+  tasks:
+    - name: Configure Hadoop S3 access
+      ansible.builtin.template:
+        src: ../compose/hive/core-site.xml.j2
+        dest: /opt/platform/core-site.xml
+        mode: '0644'
+
+    - name: Configure Hive Metastore
+      ansible.builtin.template:
+        src: ../compose/hive/hive-site.xml.j2
+        dest: /opt/platform/hive-site.xml
+        mode: '0644'
+      no_log: true
+
+    - name: Determine whether the metastore database is empty or initialized
+      delegate_to: postgres
+      ansible.builtin.command:
+        argv:
+          - timeout
+          - --kill-after=5s
+          - 20s
+          - docker
+          - compose
+          - exec
+          - -T
+          - --interactive=false
+          - postgres
+          - psql
+          - -X
+          - -v
+          - ON_ERROR_STOP=1
+          - -U
+          - postgres
+          - -d
+          - metastore
+          - -Atc
+          - >-
+            SELECT CASE
+            WHEN to_regclass('public."VERSION"') IS NOT NULL THEN 'initialized'
+            WHEN NOT EXISTS (SELECT FROM pg_tables WHERE schemaname = 'public') THEN 'empty'
+            ELSE 'partial' END
+        chdir: /opt/platform
+      register: metastore_schema
+      changed_when: false
+
+    - name: Require an empty or initialized database
+      ansible.builtin.assert:
+        that: metastore_schema.stdout | trim in ['empty', 'initialized']
+        fail_msg: The metastore database has existing tables and no VERSION table.
+
+    - name: Initialize the Hive schema on an empty database
+      when: metastore_schema.stdout | trim == 'empty'
+      ansible.builtin.command:
+        cmd: >-
+          timeout --kill-after=5s 150s docker compose run --rm -T --interactive=false
+          --entrypoint /opt/hive/bin/schematool hive -dbType postgres -initSchema
+        chdir: /opt/platform
+
+    - name: Verify the installed Hive schema version
+      ansible.builtin.command:
+        cmd: >-
+          timeout --kill-after=5s 60s docker compose run --rm -T --interactive=false
+          --entrypoint /opt/hive/bin/schematool hive -dbType postgres -info
+        chdir: /opt/platform
+      changed_when: false
+
+    - name: Start Hive Metastore
+      ansible.builtin.command:
+        cmd: docker compose up -d hive
+        chdir: /opt/platform
+      register: hive_up
+      changed_when: hive_up.stderr is search('Created|Recreated|Started')
+
+    - name: Wait for the Metastore listener
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 9083
+        timeout: 120
+
+- name: Install Spark and verify the Iceberg tables
+  hosts: spark
+  gather_facts: false
+  become: true
+  vars:
+    marker_query: >-
+      SELECT concat(
+        CAST((SELECT marker FROM telecom.install.allowed) AS STRING), ':',
+        CAST((SELECT marker FROM telecom.install.restricted) AS STRING)
+      )
+    spark_sql: >-
+      timeout --kill-after=10s 150s docker compose exec -T --interactive=false spark
+      /opt/spark/bin/spark-sql -S
+  tasks:
+    - name: Configure the Iceberg catalog
+      ansible.builtin.template:
+        src: ../compose/spark/spark-defaults.conf.j2
+        dest: /opt/platform/spark-defaults.conf
+        mode: '0644'
+
+    - name: Start Spark
+      ansible.builtin.command:
+        cmd: docker compose up -d spark
+        chdir: /opt/platform
+      register: spark_up
+      changed_when: spark_up.stderr is search('Created|Recreated|Started')
+
+    - name: Create and check the Iceberg marker tables
+      ansible.builtin.command:
+        cmd: >-
+          {{ spark_sql }} -e
+          "CREATE NAMESPACE IF NOT EXISTS telecom.install;
+          CREATE TABLE IF NOT EXISTS telecom.install.allowed USING iceberg AS SELECT 42 AS marker;
+          CREATE TABLE IF NOT EXISTS telecom.install.restricted USING iceberg AS SELECT 7 AS marker;
+          {{ marker_query }};"
+        chdir: /opt/platform
+      register: initial_markers
+      failed_when: initial_markers.rc != 0 or '42:7' not in initial_markers.stdout_lines
+
+    - name: Restart Spark before the verification session
+      ansible.builtin.command:
+        cmd: docker compose restart --timeout 15 spark
+        chdir: /opt/platform
+
+    - name: Verify both Iceberg markers in a new Spark session
+      ansible.builtin.command:
+        cmd: '{{ spark_sql }} -e "{{ marker_query }};"'
+        chdir: /opt/platform
+      register: persisted_markers
+      changed_when: false
+      failed_when: persisted_markers.rc != 0 or '42:7' not in persisted_markers.stdout_lines
