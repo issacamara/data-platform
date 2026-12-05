@@ -1,0 +1,136 @@
+---
+- name: Install PostgreSQL and Kafka
+  hosts: postgres:kafka
+  gather_facts: false
+  become: true
+  vars:
+    app_databases: [metastore, ranger, airflow]
+    database_passwords: "{{ lookup('ansible.builtin.env', 'DEMO_DATABASE_PASSWORDS') | from_json }}"
+    postgres_image: postgres@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a # 16
+    kafka_image: apache/kafka@sha256:0bc1bb2478f45b6cea78864df86acdc11e8df2c5172477819a4d12942cbe5d40 # 4.1.1
+    kafka_cluster_id: "{{ lookup('ansible.builtin.env', 'KAFKA_CLUSTER_ID') }}"
+  tasks:
+    - name: Validate Kafka cluster ID
+      ansible.builtin.assert:
+        that: kafka_cluster_id is match('^[A-Za-z0-9_-]{22}$')
+      run_once: true
+
+    - name: Validate database passwords
+      ansible.builtin.assert:
+        that: database_passwords[item] is match('^[!-~]+$')
+      loop: "{{ ['admin'] + app_databases }}"
+      no_log: true
+      run_once: true
+
+    - name: Protect service files on the host
+      ansible.builtin.file:
+        path: /opt/platform
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Copy role Compose file
+      ansible.builtin.copy:
+        src: "../compose/{{ inventory_hostname }}/compose.yaml"
+        dest: /opt/platform/compose.yaml
+        mode: '0644'
+
+    - name: Configure PostgreSQL
+      when: inventory_hostname == 'postgres'
+      block:
+        - name: Set the PostgreSQL image
+          ansible.builtin.copy:
+            content: "POSTGRES_IMAGE={{ postgres_image }}\n"
+            dest: /opt/platform/.env
+            mode: '0600'
+
+        - name: Install database provisioning SQL
+          ansible.builtin.copy:
+            src: ../compose/postgres/provision.sql
+            dest: /opt/platform/provision.sql
+            mode: '0644'
+
+        - name: Install the PostgreSQL admin password
+          ansible.builtin.copy:
+            content: "{{ database_passwords.admin }}\n"
+            dest: /opt/platform/pg_admin
+            mode: '0444'
+          no_log: true
+
+    - name: Configure Kafka
+      when: inventory_hostname == 'kafka'
+      ansible.builtin.copy:
+        content: |
+          KAFKA_IMAGE={{ kafka_image }}
+          KAFKA_CLUSTER_ID={{ kafka_cluster_id }}
+          KAFKA_HOSTNAME=dp-kafka.{{ lookup('ansible.builtin.env', 'TF_VAR_zone') }}.c.{{ lookup('ansible.builtin.env', 'TF_VAR_project') }}.internal
+        dest: /opt/platform/.env
+        mode: '0600'
+
+    - name: Start the role with Compose
+      ansible.builtin.command: docker compose up -d
+      args:
+        chdir: /opt/platform
+      register: compose_up
+      changed_when: compose_up.stderr is search('Created|Recreated|Started')
+
+    - name: Initialize and check PostgreSQL
+      when: inventory_hostname == 'postgres'
+      block:
+        - name: Wait for the PostgreSQL TCP listener
+          ansible.builtin.command: docker compose exec -T postgres pg_isready -h 127.0.0.1 -U postgres
+          args:
+            chdir: /opt/platform
+          register: postgres_ready
+          until: postgres_ready.rc == 0
+          retries: 30
+          delay: 4
+          changed_when: false
+
+        - name: Provision each application database and verify its login
+          ansible.builtin.command:
+            argv:
+              - docker
+              - compose
+              - exec
+              - -T
+              - postgres
+              - sh
+              - -ec
+              - |
+                IFS= read -r APP_PASSWORD
+                export APP_PASSWORD
+                psql -X -v ON_ERROR_STOP=1 -U postgres -v app="$1" -f /opt/provision.sql
+                PGPASSWORD="$APP_PASSWORD" psql -X -w -h 127.0.0.1 -U "$1" -d "$1" -Atc 'SELECT 1'
+              - sh
+              - "{{ item }}"
+            chdir: /opt/platform
+            stdin: "{{ database_passwords[item] }}"
+          loop: "{{ app_databases }}"
+          register: app_database
+          changed_when: app_database.stdout_lines | intersect(['CREATE ROLE', 'CREATE DATABASE']) | length > 0
+          no_log: true
+
+    - name: Create the Kafka smoke topic when the broker is ready
+      when: inventory_hostname == 'kafka'
+      ansible.builtin.command: >-
+        timeout 20s docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh
+        --bootstrap-server localhost:9092 --create --if-not-exists
+        --topic install-smoke --partitions 1 --replication-factor 1
+      args:
+        chdir: /opt/platform
+      register: kafka_topic
+      until: kafka_topic.rc == 0
+      retries: 10
+      delay: 4
+      changed_when: "'Created topic install-smoke' in kafka_topic.stdout"
+
+    - name: Verify the Kafka smoke topic
+      when: inventory_hostname == 'kafka'
+      ansible.builtin.command: >-
+        timeout 20s docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh
+        --bootstrap-server localhost:9092 --describe --topic install-smoke
+      args:
+        chdir: /opt/platform
+      changed_when: false

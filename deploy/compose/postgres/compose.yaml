@@ -1,0 +1,16 @@
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:?select a PostgreSQL 16 image digest}
+    restart: unless-stopped
+    ports: ["5432:5432"]
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_admin
+    secrets: [pg_admin]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./provision.sql:/opt/provision.sql:ro
+secrets:
+  pg_admin:
+    file: ./pg_admin
+volumes:
+  pgdata: {}

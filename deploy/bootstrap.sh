@@ -3,6 +3,9 @@ set -euo pipefail
 
 : "${RUNNER_TEMP:?}" "${GITHUB_RUN_ID:?}" "${GITHUB_RUN_ATTEMPT:?}"
 : "${TF_STATE_BUCKET:?}" "${TF_VAR_project:?}" "${TF_VAR_zone:?}" "${SSH_PRIVATE_KEY:?}"
+if [[ ${INSTALL_CORE:-false} == true ]]; then
+  : "${KAFKA_CLUSTER_ID:?}" "${DEMO_DATABASE_PASSWORDS:?}"
+fi
 umask 077
 ssh_dir=$(mktemp -d "$RUNNER_TEMP/demo-ssh.XXXXXX")
 printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
@@ -55,3 +58,6 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 ansible-playbook deploy/ansible/bootstrap.yml
+if [[ ${INSTALL_CORE:-false} == true ]]; then
+  ansible-playbook deploy/ansible/install-core.yml
+fi

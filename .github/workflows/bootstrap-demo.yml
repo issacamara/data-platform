@@ -2,6 +2,11 @@ name: Bootstrap demo hosts
 
 on:
   workflow_dispatch:
+    inputs:
+      install_core:
+        description: Install and verify PostgreSQL and Kafka after bootstrap
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -39,4 +44,7 @@ jobs:
           TF_VAR_project: ${{ vars.GCP_PROJECT }}
           TF_VAR_zone: ${{ vars.GCP_ZONE }}
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          INSTALL_CORE: ${{ inputs.install_core }}
+          KAFKA_CLUSTER_ID: ${{ vars.KAFKA_CLUSTER_ID }}
+          DEMO_DATABASE_PASSWORDS: ${{ inputs.install_core && secrets.DEMO_DATABASE_PASSWORDS || '' }}
         run: bash deploy/bootstrap.sh
