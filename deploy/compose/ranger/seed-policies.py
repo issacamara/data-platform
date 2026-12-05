@@ -16,7 +16,7 @@ def main():
     service = "telecom-trino"
     token = base64.b64encode(f"admin:{admin_password}".encode()).decode()
 
-    def api(path, *, method="GET", payload=None, allow_missing=False):
+    def api(path, *, method="GET", payload=None):
         body = json.dumps(payload).encode() if payload is not None else None
         request = Request(
             origin + path,
@@ -30,20 +30,20 @@ def main():
                     return None
                 return json.load(response)
         except HTTPError as error:
-            if allow_missing and error.code == 404:
-                return None
             raise RuntimeError(f"Ranger {method} {path} returned HTTP {error.code}") from None
 
     public = "/service/public/v2/api"
     api(f"{public}/servicedef/name/trino")
-    if api("/service/xusers/users/userName/analyst", allow_missing=True) is None:
+    users = api("/service/xusers/users?name=analyst")["vXUsers"]
+    if not any(user["name"] == "analyst" for user in users):
         api(
             "/service/xusers/users/external",
             method="POST",
             payload={"name": "analyst"},
         )
 
-    if api(f"{public}/service/name/{service}", allow_missing=True) is None:
+    services = api(f"{public}/service?{urlencode({'serviceName': service})}")
+    if not any(entry["name"] == service for entry in services):
         api(
             f"{public}/service",
             method="POST",
