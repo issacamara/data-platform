@@ -21,10 +21,17 @@
       changed_when: false
       failed_when: runtime_image.rc not in [0, 1]
 
+    - name: Install Docker Buildx for checksum-verified image builds
+      when: runtime_image.rc != 0
+      ansible.builtin.apt:
+        name: docker-buildx
+        update_cache: true
+        cache_valid_time: 3600
+
     - name: Build the runtime image from pinned inputs
       when: runtime_image.rc != 0
       ansible.builtin.command:
-        cmd: "timeout --kill-after=10s 12m docker build --progress=plain --tag {{ image_tag }} -"
+        cmd: "timeout --kill-after=10s 12m docker buildx build --load --progress=plain --tag {{ image_tag }} -"
         stdin: "{{ lookup('ansible.builtin.file', dockerfile) }}"
 
     - name: Configure the role image
