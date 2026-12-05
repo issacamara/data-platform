@@ -71,14 +71,15 @@ cat "$smoke_dir/trino/tls/server.key" "$smoke_dir/trino/tls/server.crt" > "$smok
 dc trino up -d
 run_query() {
   printf '%s\n' 'TrinoSmokePassword1!' |
-    dc trino exec -T trino sh -ec 'IFS= read -r TRINO_PASSWORD; export TRINO_PASSWORD; exec trino
-      --server https://localhost:8443 --truststore-path /etc/trino/server.crt
+    dc trino exec -T trino sh -ec 'IFS= read -r TRINO_PASSWORD; export TRINO_PASSWORD; exec trino \
+      --server https://localhost:8443 --truststore-path /etc/trino/server.crt \
       --user analyst --password --output-format TSV --execute "$1"' sh "$1"
 }
 
 allowed_output="$smoke_dir/allowed"
 for attempt in {1..16}; do
-  if run_query 'SELECT marker FROM telecom.install.allowed' > "$allowed_output"; then
+  if run_query 'SELECT marker FROM telecom.install.allowed' > "$allowed_output" &&
+    grep -Fxq 42 "$allowed_output"; then
     break
   fi
   sleep 5

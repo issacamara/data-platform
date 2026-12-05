@@ -1,6 +1,8 @@
 services:
   trino:
     image: ${TRINO_IMAGE:?set the Trino image digest}
+    hostname: dp-trino
+    mem_limit: 4g
     restart: unless-stopped
     ports: ["8443:8443"]
     volumes:
