@@ -2,7 +2,7 @@
 <configuration>
   <property>
     <name>javax.jdo.option.ConnectionURL</name>
-    <value>jdbc:postgresql://dp-postgres.{{ demo_dns_suffix }}:5432/metastore</value>
+    <value>jdbc:postgresql://dp-postgres.{{ demo_dns_suffix }}:5432/{{ metastore_database }}</value>
   </property>
   <property>
     <name>javax.jdo.option.ConnectionDriverName</name>

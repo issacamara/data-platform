@@ -290,7 +290,7 @@ After PostgreSQL and Ozone pass their checks, dispatch the analytics install thr
 gh workflow run bootstrap-demo.yml --ref main -f install_analytics=true
 ```
 
-The [analytics playbook](deploy/ansible/install-analytics.yml) builds the [Hive 4.1.0 image](images/hive/Dockerfile) and [Spark 3.5.5 image](images/spark/Dockerfile) on their respective VMs from digest-pinned bases and checksum-verified JARs. Hive uses the existing `metastore` database password. The playbook initializes the schema only when PostgreSQL reports an empty database and checks the installed schema before starting Hive.
+The [analytics playbook](deploy/ansible/install-analytics.yml) builds the [Hive 4.0.0 image](images/hive/Dockerfile) and [Spark 3.5.5 image](images/spark/Dockerfile) on their respective VMs from digest-pinned bases and checksum-verified JARs. Hive 4.0.0 provides the Thrift methods used by Spark's Iceberg client. Hive uses the existing `metastore` role and password in the dedicated `metastore_iceberg` database. The playbook initializes the schema only when PostgreSQL reports an empty database and checks the installed schema before starting Hive.
 
 Spark uses Iceberg 1.8.1, the Hive Metastore catalog and Ozone S3 storage. The smoke check creates `telecom.install.allowed` with marker `42` and `telecom.install.restricted` with marker `7`. It reads both through Spark SQL, restarts the Spark container, then verifies both markers again in a new session.
 
