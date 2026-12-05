@@ -1,6 +1,6 @@
 # GCP deployment runbook
 
-Use a GitHub-hosted Ubuntu runner, one Compute Engine VM per server role, and Docker Compose on each host. Run repository commands at the checkout root. Commands labeled **host** run on the named VM. The repository currently contains the directory scaffold and a runner-tool check. The examples below specify the deployment files to create and the commands to operate them.
+Use a GitHub-hosted Ubuntu runner, one Compute Engine VM per server role, and Docker Compose on each host. Run all Terraform commands through GitHub Actions. Run other repository commands at the checkout root. Commands labeled **host** run on the named VM.
 
 ## 1. Define the ten hosts
 
@@ -34,7 +34,7 @@ gh run list --repo issacamara/data-platform --workflow runner-tools.yml --limit 
 
 The GitHub `demo` environment requires owner approval. Its Workload Identity Federation provider checks the immutable repository and owner IDs, the `main` branch, and the immutable subject for the `demo` environment. The state bucket is `gs://lakehouse-data-platform-tfstate-370806528729` in `europe-west1`. Terraform's GCS backend locks state automatically.
 
-The GitHub service account can access the state bucket and inspect, start, and stop the ten named demo VMs in `europe-west1-b`. It needs a separate provisioning arrangement before GitHub can run the infrastructure apply, the temporary firewall steps, or destroy. The Terraform examples below assume a separately authorized infrastructure identity for those operations.
+The GitHub lifecycle service account can access the state bucket and inspect, start, and stop the ten named demo VMs in `europe-west1-b`. Step 3 uses the separate account configured as `GCP_TERRAFORM_SERVICE_ACCOUNT`, with the existing workload identity provider and access to the state bucket. Its custom Compute role is defined in `infra/gcp/iam/terraform-provisioner.yaml`. Temporary firewall changes and destroy need separate authorization.
 
 | Input | Example or purpose |
 | --- | --- |
@@ -179,16 +179,12 @@ output "jump_ip" {
 }
 ```
 
-On the runner, review the plan before applying. Enable the GitHub environment approval on the apply job. Commit the generated provider lockfile.
+Once the Terraform configuration and provider lockfile are on `main`, dispatch the GitHub Actions workflow to create the plan. The `demo` environment requires reviewer approval for both runs. Open the plan run summary and verify the resource changes before dispatching the apply with that run's ID. The workflow encrypts the saved plan with the `TF_PLAN_PASSPHRASE` environment secret and retains it for one day.
 
 ```bash
-tf() { terraform -chdir=infra/gcp "$@"; }
-tf fmt
-tf init -input=false -backend-config="bucket=$TF_STATE_BUCKET"
-tf validate
-tf plan -input=false -out=tfplan
-tf show -no-color tfplan
-tf apply -input=false tfplan
+gh workflow run terraform-demo.yml --ref main
+gh run list --workflow terraform-demo.yml --limit 1
+gh workflow run terraform-demo.yml --ref main -f plan_run_id=PLAN_RUN_ID
 ```
 
 ## 4. Open the deployment connection and bootstrap Docker
