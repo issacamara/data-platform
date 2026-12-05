@@ -47,7 +47,7 @@ docker buildx build --load --tag "$RANGER_IMAGE" images/ranger
 dc ranger up -d
 for attempt in {1..48}; do
   if curl -fsS --max-time 4 --user 'admin:RangerSmokeAdmin1!' \
-    http://localhost:6080/service/public/v2/api/servicedef/name/trino >/dev/null; then
+    http://localhost:6080/service/public/v2/api/servicedef/name/trino | jq -e '.name == "trino"' >/dev/null; then
     break
   fi
   sleep 5
