@@ -4,7 +4,7 @@ import json
 import sys
 from urllib.error import HTTPError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener
 
 
 def main():
@@ -15,6 +15,7 @@ def main():
     origin, trino_hostname = sys.argv[1:]
     service = "telecom-trino"
     token = base64.b64encode(f"admin:{admin_password}".encode()).decode()
+    opener = build_opener(ProxyHandler({}))
 
     def api(path, *, method="GET", payload=None):
         body = json.dumps(payload).encode() if payload is not None else None
@@ -25,7 +26,7 @@ def main():
             headers={"Authorization": f"Basic {token}", "Content-Type": "application/json"},
         )
         try:
-            with urlopen(request, timeout=10) as response:
+            with opener.open(request, timeout=10) as response:
                 if response.status == 204:
                     return None
                 return json.load(response)

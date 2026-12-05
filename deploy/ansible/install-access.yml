@@ -56,18 +56,36 @@
         src: ../compose/ranger/install-overrides.properties.j2
         dest: /opt/platform/install-overrides.properties
         mode: '0444'
+      register: ranger_install_config
       no_log: true
 
     - name: Start Ranger Admin
       ansible.builtin.command:
-        cmd: docker compose up -d --force-recreate ranger
+        cmd: "docker compose up -d {{ '--force-recreate' if ranger_install_config.changed else '' }} ranger"
         chdir: /opt/platform
+      register: ranger_started
+      changed_when: ranger_started.stderr is search('Created|Recreated|Started')
 
-    - name: Wait for the Ranger Admin API
-      ansible.builtin.wait_for:
-        host: 127.0.0.1
-        port: 6080
-        timeout: 240
+    - name: Wait for the authenticated Ranger Trino API
+      ansible.builtin.uri:
+        url: http://127.0.0.1:6080/service/public/v2/api/servicedef/name/trino
+        user: admin
+        password: "{{ access_passwords.ranger_admin }}"
+        force_basic_auth: true
+        follow_redirects: none
+        use_proxy: false
+        timeout: 5
+      register: ranger_ready
+      until: ranger_ready.status | default(-1) == 200 and ranger_ready.json.name | default('') == 'trino'
+      retries: 35
+      delay: 5
+      ignore_errors: true
+      no_log: true
+
+    - name: Require a ready and authenticated Ranger API
+      ansible.builtin.assert:
+        that: ranger_ready.status | default(-1) == 200 and ranger_ready.json.name | default('') == 'trino'
+        fail_msg: "Ranger Trino service definition did not become ready. HTTP status {{ ranger_ready.status | default(-1) }}."
 
     - name: Register Trino and install the analyst policies
       ansible.builtin.command:
@@ -82,7 +100,17 @@
       retries: 6
       delay: 5
       changed_when: ranger_policy_seed.stdout is search('Created |Updated ')
+      ignore_errors: true
       no_log: true
+
+    - name: Require analyst policy registration to succeed
+      ansible.builtin.assert:
+        that: ranger_policy_seed.rc | default(-1) == 0
+        fail_msg: >-
+          Ranger policy registration failed (exit {{ ranger_policy_seed.rc | default(-1) }}).
+          {{ ranger_policy_seed.stderr | default('') |
+          regex_findall('Ranger (?:GET|POST|PUT) /[^ ]+ returned HTTP [0-9]{3}|Ranger rejected demo-[a-z-]+ \\(HTTP [0-9]{3}\\)') |
+          unique | join('; ') }}
 
 - name: Install Trino and verify both access decisions
   hosts: trino
