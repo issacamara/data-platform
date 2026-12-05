@@ -50,6 +50,7 @@
         dest: "/opt/platform/{{ item }}"
         mode: '0644'
       loop: [compose.yaml, start.sh, seed-policies.py]
+      register: ranger_service_files
 
     - name: Render protected Ranger installation properties
       ansible.builtin.template:
@@ -61,7 +62,7 @@
 
     - name: Start Ranger Admin
       ansible.builtin.command:
-        cmd: "docker compose up -d {{ '--force-recreate' if ranger_install_config.changed else '' }} ranger"
+        cmd: "docker compose up -d {{ '--force-recreate' if ranger_install_config.changed or (ranger_service_files.results | selectattr('item', 'equalto', 'start.sh') | selectattr('changed') | list | length > 0) else '' }} ranger"
         chdir: /opt/platform
       register: ranger_started
       changed_when: ranger_started.stderr is search('Created|Recreated|Started')
@@ -92,7 +93,7 @@
         fi
         docker inspect --format 'state={{ "{{.State.Status}}" }} exit={{ "{{.State.ExitCode}}" }} oom={{ "{{.State.OOMKilled}}" }} restarts={{ "{{.RestartCount}}" }}' "$cid"
         timeout --kill-after=5s 15s docker logs --tail 600 "$cid" 2>&1 |
-          grep -Eio 'Ranger setup (started|finished)|Ranger Admin process (started|exited)|Ranger Admin Service failed to start|UnknownHostException|Connection refused|connect timed out|password authentication failed|no pg_hba.conf entry|permission denied|No space left on device|OutOfMemoryError|could not connect|schema setup failed|no main manifest attribute|Error: Could not find or load main class|patch is being executed|being executed by host|Address already in use|UnsupportedClassVersionError|Starting ProtocolHandler' |
+          grep -Eio 'Ranger installer exit=[0-9]+ line=[0-9]+|validatePassword\(\)\. (admin|rangertagsync|rangerusersync|keyadmin) password change failed|Ranger setup (started|finished)|Ranger Admin process (started|exited)|Ranger Admin Service failed to start|UnknownHostException|Connection refused|connect timed out|password authentication failed|no pg_hba.conf entry|permission denied|No space left on device|OutOfMemoryError|could not connect|schema setup failed|no main manifest attribute|Error: Could not find or load main class|patch is being executed|being executed by host|Address already in use|UnsupportedClassVersionError|Starting ProtocolHandler' |
           sort | uniq -c
       args:
         chdir: /opt/platform

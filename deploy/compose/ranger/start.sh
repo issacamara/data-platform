@@ -14,7 +14,12 @@ defaults = [line for line in properties.read_text().splitlines() if line.split("
 properties.write_text("\n".join(defaults + overrides) + "\n")
 properties.chmod(0o600)
 PY
-  ./setup.sh
+  # Record the pinned installer's exit location without tracing its arguments.
+  BASH_ENV=<(cat <<'BASH'
+unset BASH_ENV
+trap 'rc=$?; if (( rc != 0 )); then printf "Ranger installer exit=%d line=%d\n" "$rc" "$LINENO" >&2; fi' EXIT
+BASH
+  ) bash ./setup.sh
   touch .setup-done
   echo "Ranger setup finished"
 fi
