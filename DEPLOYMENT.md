@@ -284,91 +284,15 @@ The isolated demo uses Ozone simple mode with an S3 endpoint at `http://dp-ozone
 
 ### Hive Metastore and Spark with Iceberg
 
-For Hive, extend `apache/hive` with a PostgreSQL JDBC JAR in `/opt/hive/lib`. Include the matching Hadoop S3A connector and AWS SDK dependencies for Hive's Hadoop version. Configure `hive-site.xml` with these properties and mount it under `/opt/hive/conf/`. Render passwords from protected inputs. Configure Hive's Hadoop filesystem alias for the same `s3://` locations that Spark creates.
-
-```properties
-javax.jdo.option.ConnectionURL=jdbc:postgresql://dp-postgres:5432/metastore
-javax.jdo.option.ConnectionDriverName=org.postgresql.Driver
-javax.jdo.option.ConnectionUserName=metastore
-javax.jdo.option.ConnectionPassword=<metastore database password>
-hive.metastore.warehouse.dir=s3://warehouse/
-fs.s3.impl=org.apache.hadoop.fs.s3a.S3AFileSystem
-fs.s3a.endpoint=http://dp-ozone:9878
-fs.s3a.path.style.access=true
-fs.s3a.connection.ssl.enabled=false
-fs.s3a.access.key=<demo S3 access ID>
-fs.s3a.secret.key=<demo S3 secret>
-```
-
-Example Hive service. On a blank database, initialize the schema once and inspect it before starting the service. On subsequent deployments, use `-info` to verify the schema version.
-
-```yaml
-services:
-  hive:
-    image: ${HIVE_IMAGE:?required}
-    restart: unless-stopped
-    environment: {SERVICE_NAME: metastore, DB_DRIVER: postgres, IS_RESUME: "true"}
-    volumes: ["./hive-site.xml:/opt/hive/conf/hive-site.xml:ro"]
-    ports: ["9083:9083"]
-```
+After PostgreSQL and Ozone pass their checks, dispatch the analytics install through the `demo` approval gate.
 
 ```bash
-dc run --rm --entrypoint /opt/hive/bin/schematool hive -dbType postgres -initSchema
-dc run --rm --entrypoint /opt/hive/bin/schematool hive -dbType postgres -info
-dc up -d hive
+gh workflow run bootstrap-demo.yml --ref main -f install_analytics=true
 ```
 
-For Spark, match the Spark minor version and Scala binary version in both Maven coordinates. Example candidate set for Spark 3.5.5 with Scala 2.12 and Iceberg 1.8.1. Fetch the complete runtime dependencies during the image build. Use the resulting image in the Spark Compose service. The job runner can stay idle with `command: ["sleep", "infinity"]`.
+The [analytics playbook](deploy/ansible/install-analytics.yml) builds the [Hive 4.1.0 image](images/hive/Dockerfile) and [Spark 3.5.5 image](images/spark/Dockerfile) on their respective VMs from digest-pinned bases and checksum-verified JARs. Hive uses the existing `metastore` database password. The playbook initializes the schema only when PostgreSQL reports an empty database and checks the installed schema before starting Hive.
 
-```dockerfile
-FROM apache/spark:3.5.5
-USER root
-RUN mkdir -p /opt/spark/ivy && chown 185:0 /opt/spark/ivy
-USER 185
-RUN /opt/spark/bin/spark-sql --master 'local[1]' \
-    --conf spark.jars.ivy=/opt/spark/ivy \
-    --packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.8.1,org.apache.iceberg:iceberg-aws-bundle:1.8.1,org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.5 \
-    -e 'SELECT 1'
-```
-
-Mount `spark-defaults.conf` at `/opt/spark/conf/spark-defaults.conf`. Pass `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_REGION=us-east-1` into the Spark container. Set the Ivy directory and packages to the same values used during the build.
-
-```properties
-spark.master local[2]
-spark.jars.ivy /opt/spark/ivy
-spark.jars.packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.8.1,org.apache.iceberg:iceberg-aws-bundle:1.8.1,org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.5
-spark.sql.extensions org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions
-spark.sql.catalog.telecom org.apache.iceberg.spark.SparkCatalog
-spark.sql.catalog.telecom.type hive
-spark.sql.catalog.telecom.uri thrift://dp-hive:9083
-spark.sql.catalog.telecom.warehouse s3://warehouse/
-spark.sql.catalog.telecom.io-impl org.apache.iceberg.aws.s3.S3FileIO
-spark.sql.catalog.telecom.s3.endpoint http://dp-ozone:9878
-spark.sql.catalog.telecom.s3.path-style-access true
-```
-
-Save as `deploy/compose/spark/compose.yaml`.
-
-```yaml
-services:
-  spark:
-    image: ${SPARK_IMAGE:?required}
-    restart: unless-stopped
-    command: ["sleep", "infinity"]
-    env_file: spark.env
-    volumes: ["./spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro"]
-```
-
-**Spark host.** The two independent sessions must return the same marker after restart.
-
-```bash
-dc up -d spark
-dc exec -T spark /opt/spark/bin/spark-sql -e "
-CREATE NAMESPACE IF NOT EXISTS telecom.install;
-CREATE TABLE IF NOT EXISTS telecom.install.allowed USING iceberg AS SELECT 42 AS marker;
-CREATE TABLE IF NOT EXISTS telecom.install.restricted USING iceberg AS SELECT 7 AS marker;"
-dc exec -T spark /opt/spark/bin/spark-sql -e 'SELECT marker FROM telecom.install.allowed'
-```
+Spark uses Iceberg 1.8.1, the Hive Metastore catalog and Ozone S3 storage. The smoke check creates `telecom.install.allowed` with marker `42` and `telecom.install.restricted` with marker `7`. It reads both through Spark SQL, restarts the Spark container, then verifies both markers again in a new session.
 
 ### Ranger and Trino
 
