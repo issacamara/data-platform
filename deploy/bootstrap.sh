@@ -61,3 +61,6 @@ ansible-playbook deploy/ansible/bootstrap.yml
 if [[ ${INSTALL_CORE:-false} == true ]]; then
   timeout --kill-after=15s 15m ansible-playbook deploy/ansible/install-core.yml
 fi
+if [[ ${INSTALL_OZONE:-false} == true ]]; then
+  timeout --kill-after=15s 12m ansible-playbook deploy/ansible/install-ozone.yml
+fi

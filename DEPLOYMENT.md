@@ -272,42 +272,15 @@ dc exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:909
 
 ### Ozone
 
-Vendor the [Apache Ozone Compose example](https://github.com/apache/ozone-docker/blob/latest/docker-compose.yaml) at a reviewed commit. Keep the single-node replication setting, initialization markers and service commands. Persist each daemon's entire `/data` directory. On the **runner**, generate a single Compose file with this command (`python3-yaml` supplies PyYAML).
+Dispatch the Ozone install through the `demo` approval gate.
 
 ```bash
-: "${OZONE_COMMIT:?set the reviewed ozone-docker commit SHA}"
-curl -fsSL "https://raw.githubusercontent.com/apache/ozone-docker/$OZONE_COMMIT/docker-compose.yaml" \
-  -o "$RUNNER_TEMP/ozone.yaml"
-python3 - "$RUNNER_TEMP/ozone.yaml" > deploy/compose/ozone/compose.yaml <<'PY'
-import sys, yaml
-source = yaml.safe_load(open(sys.argv[1]))
-services, volumes = {}, {}
-for name in ("scm", "om", "datanode", "s3g"):
-    service = source["services"][name].copy()
-    service["image"] = "${OZONE_IMAGE:?required}"
-    service.pop("ports", None)
-    service["restart"] = "unless-stopped"
-    if name == "s3g":
-        service["ports"] = ["9878:9878"]
-    else:
-        volume = f"{name}-data"
-        volumes[volume] = {}
-        service["volumes"] = [f"{volume}:/data"]
-    services[name] = service
-print(yaml.safe_dump({"services": services, "volumes": volumes}))
-PY
+gh workflow run bootstrap-demo.yml --ref main -f install_ozone=true
 ```
 
-**Ozone host.** Start SCM first, then OM, DataNode and gateway. Wait for one healthy DataNode and for SCM to exit safe mode. Create the S3-visible bucket once. The isolated demo uses Ozone simple mode. Configure a consistent demo S3 client access ID, secret and region for request signing. Network rules restrict gateway access.
+The [Ozone playbook](deploy/ansible/install-ozone.yml) pins Apache Ozone 2.2.2 and deploys the [Ozone Compose role](deploy/compose/ozone/compose.yaml). It starts SCM first, waits for safe mode to end and for a healthy DataNode, then creates the S3-visible `warehouse` bucket if needed. It verifies the gateway by writing, reading and deleting a smoke object. The Compose role is based on the [pinned Apache example](https://github.com/apache/ozone-docker/blob/692de104d843bdd5a6ef4375979d2262932c6eea/docker-compose.yaml).
 
-```bash
-dc up -d scm
-dc up -d om datanode s3g
-dc exec -T scm ozone admin datanode list
-dc exec -T scm ozone admin safemode status
-dc exec -T om ozone sh bucket info /s3v/warehouse ||
-  dc exec -T om ozone sh bucket create /s3v/warehouse
-```
+The isolated demo uses Ozone simple mode with an S3 endpoint at `http://dp-ozone:9878`. Clients sign requests with the `us-east-1` region and demo credentials. Network rules restrict gateway access to the Hive, Spark and Trino hosts.
 
 ### Hive Metastore and Spark with Iceberg
 
