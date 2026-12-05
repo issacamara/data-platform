@@ -1,0 +1,97 @@
+---
+- name: Bootstrap Docker on the demo hosts
+  hosts: platform
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Wait for SSH
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+
+    - name: Mount the persistent data disk
+      ansible.builtin.shell: |
+        set -eu
+        dev=/dev/disk/by-id/google-platform-data
+        test -b "$dev"
+        test "$(lsblk -nro TYPE "$dev")" = disk
+        fs=$(lsblk -dnro FSTYPE "$dev")
+        if [ -z "$fs" ]; then
+          signatures=$(wipefs -n --noheadings -o TYPE "$dev")
+          test -z "$signatures"
+          mkfs.ext4 "$dev"
+          echo 'Formatted platform disk'
+        else
+          test "$fs" = ext4
+        fi
+        uuid=$(blkid -s UUID -o value "$dev")
+        test -n "$uuid"
+        mkdir -p /srv/platform
+        if ! findmnt --fstab --mountpoint /srv/platform >/dev/null; then
+          echo "UUID=$uuid /srv/platform ext4 defaults 0 2" >> /etc/fstab
+          echo 'Added platform disk to fstab'
+        fi
+        test "$(findmnt --fstab -nr -o SOURCE,FSTYPE --mountpoint /srv/platform)" = "UUID=$uuid ext4"
+        if ! mountpoint -q /srv/platform; then
+          mount /srv/platform
+          echo 'Mounted platform disk'
+        fi
+        test "$(findmnt -n -o UUID --mountpoint /srv/platform)" = "$uuid"
+      register: platform_mount
+      changed_when: >-
+        'Formatted platform disk' in platform_mount.stdout_lines or
+        'Added platform disk to fstab' in platform_mount.stdout_lines or
+        'Mounted platform disk' in platform_mount.stdout_lines
+
+    - name: Create Docker configuration directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: '0755'
+      loop:
+        - /etc/docker
+        - /etc/systemd/system/docker.service.d
+
+    - name: Set Docker data directory before first startup
+      ansible.builtin.copy:
+        dest: /etc/docker/daemon.json
+        content: |
+          {"data-root":"/srv/platform/docker"}
+        mode: '0644'
+
+    - name: Require the data mount when Docker starts
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/docker.service.d/platform-data.conf
+        content: |
+          [Unit]
+          RequiresMountsFor=/srv/platform
+        mode: '0644'
+
+    - name: Install Ubuntu Docker and Compose v2 packages
+      ansible.builtin.apt:
+        name: [docker.io, docker-compose-v2]
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Enable and start Docker
+      ansible.builtin.systemd_service:
+        name: docker
+        daemon_reload: true
+        enabled: true
+        state: started
+
+    - name: Verify the live Docker data directory
+      ansible.builtin.command:
+        argv: [docker, info, --format, '{{ "{{.DockerRootDir}}" }}']
+      register: docker_root
+      changed_when: false
+      failed_when: docker_root.rc != 0 or docker_root.stdout != '/srv/platform/docker'
+
+    - name: Verify Docker Compose v2
+      ansible.builtin.command: docker compose version
+      changed_when: false
+
+    - name: Create the service deployment directory
+      ansible.builtin.file:
+        path: /opt/platform
+        state: directory
+        mode: '0755'

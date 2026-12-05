@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+: "${RUNNER_TEMP:?}" "${GITHUB_RUN_ID:?}" "${GITHUB_RUN_ATTEMPT:?}"
+: "${TF_STATE_BUCKET:?}" "${TF_VAR_project:?}" "${TF_VAR_zone:?}" "${SSH_PRIVATE_KEY:?}"
+umask 077
+ssh_dir=$(mktemp -d "$RUNNER_TEMP/demo-ssh.XXXXXX")
+printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
+unset SSH_PRIVATE_KEY
+ssh-keygen -y -f "$ssh_dir/key" >/dev/null
+
+terraform -chdir=infra/gcp init -input=false -lockfile=readonly -backend-config="bucket=$TF_STATE_BUCKET"
+jump=$(gcloud compute instances describe dp-airflow --project="$TF_VAR_project" \
+  --zone="$TF_VAR_zone" --format='get(networkInterfaces[0].accessConfigs[0].natIP)' --quiet)
+python3 -c 'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])' "$jump"
+export ANSIBLE_INVENTORY="$ssh_dir/inventory.ini"
+terraform -chdir=infra/gcp output -json private_ips |
+  jq -er --arg jump "$jump" '
+    if has("airflow") and length > 1 then
+      "[platform]", (to_entries[] | "\(.key) ansible_host=\(if .key == "airflow" then $jump else .value end)")
+    else
+      error("missing demo hosts in Terraform output")
+    end
+  ' > "$ANSIBLE_INVENTORY"
+
+cat > "$ssh_dir/config" <<EOF
+Host 10.42.0.*
+  ProxyJump $jump
+Host *
+  User deploy
+  IdentityFile "$ssh_dir/key"
+  UserKnownHostsFile "$ssh_dir/known_hosts"
+  IdentitiesOnly yes
+  StrictHostKeyChecking accept-new
+EOF
+export ANSIBLE_SSH_ARGS="-F \"$ssh_dir/config\" -o ControlMaster=auto -o ControlPersist=60s"
+
+rule="dp-runner-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+runner_ip=$(curl -4fsS --max-time 15 https://api.ipify.org)
+python3 -c 'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])' "$runner_ip"
+gcloud compute firewall-rules create "$rule" --project="$TF_VAR_project" \
+  --network=dp-demo --direction=INGRESS --allow=tcp:22 \
+  --source-ranges="$runner_ip/32" --target-tags=dp-airflow --quiet
+
+cleanup() {
+  local status=$?
+  if ! gcloud compute firewall-rules delete "$rule" --project="$TF_VAR_project" --quiet; then
+    printf 'Could not delete temporary firewall rule %s\n' "$rule" >&2
+    status=1
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+ansible-playbook deploy/ansible/bootstrap.yml

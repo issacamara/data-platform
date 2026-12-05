@@ -1,0 +1,10 @@
+title: Demo Bootstrap Firewall
+description: Manage temporary runner SSH ingress and read the demo jump host.
+stage: GA
+includedPermissions:
+  - compute.firewalls.create
+  - compute.firewalls.delete
+  - compute.firewalls.get
+  - compute.globalOperations.get
+  - compute.instances.get
+  - compute.networks.updatePolicy

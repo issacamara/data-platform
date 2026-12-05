@@ -189,102 +189,26 @@ gh workflow run terraform-demo.yml --ref main -f plan_run_id=PLAN_RUN_ID
 
 ## 4. Open the deployment connection and bootstrap Docker
 
-On **each fresh runner** that needs SSH, regenerate the inventory and open a temporary firewall rule for that runner's public IP. Execute the following in one Bash process with the deployment commands, or use an Actions cleanup step with `if: always()`. Delete a stale runner-specific rule if its job was forcibly interrupted.
+After step 3 has provisioned the VMs and the bootstrap workflow is on `main`, dispatch [`bootstrap-demo.yml`](.github/workflows/bootstrap-demo.yml). The `demo` environment requires owner approval.
+
+Configure `GCP_BOOTSTRAP_SERVICE_ACCOUNT` in the `demo` environment with the existing workload identity provider, read access to the Terraform state bucket, and the separately authorized Compute permissions in [`bootstrap-firewall.yaml`](infra/gcp/iam/bootstrap-firewall.yaml). The workflow also uses the existing `GCP_PROJECT`, `GCP_ZONE`, `TF_STATE_BUCKET`, and `SSH_PRIVATE_KEY` configuration.
 
 ```bash
-rule="dp-runner-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-runner_ip=$(curl -4fsS https://api.ipify.org)
-python3 -c 'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])' "$runner_ip"
-gcloud compute firewall-rules create "$rule" --project="$TF_VAR_project" \
-  --network=dp-demo --direction=INGRESS --allow=tcp:22 \
-  --source-ranges="$runner_ip/32" --target-tags=dp-airflow
-trap 'gcloud compute firewall-rules delete "$rule" --project="$TF_VAR_project" --quiet' EXIT
-tf output -json private_ips > "$RUNNER_TEMP/ips.json"
-jump=$(gcloud compute instances describe dp-airflow --zone="$TF_VAR_zone" \
-  --project="$TF_VAR_project" --format='get(networkInterfaces[0].accessConfigs[0].natIP)')
-export ANSIBLE_INVENTORY="$RUNNER_TEMP/inventory.ini"
-{
-  echo '[platform]'
-  jq -r 'to_entries[] | "\(.key) ansible_host=\(.value)"' "$RUNNER_TEMP/ips.json" |
-    sed "s/^airflow ansible_host=.*/airflow ansible_host=$jump/"
-} > "$ANSIBLE_INVENTORY"
-cat > ~/.ssh/config <<EOF
-Host *
-  User deploy
-  IdentityFile ~/.ssh/demo
-  IdentitiesOnly yes
-  StrictHostKeyChecking accept-new
-Host 10.42.0.*
-  ProxyJump deploy@$jump
-EOF
-chmod 600 ~/.ssh/config
-ansible platform -m wait_for_connection -a 'timeout=300'
+gh workflow run bootstrap-demo.yml --ref main
+gh run list --workflow bootstrap-demo.yml --limit 1
 ```
 
-This uses trust on first SSH connection on the ephemeral runner. To use pinned host identities, distribute the verified host keys or a host CA to the runner.
+On each fresh runner, [`deploy/bootstrap.sh`](deploy/bootstrap.sh) reads Terraform's private IPs and looks up Airflow's current public IP. It opens TCP 22 to Airflow from the runner's public IPv4 address only, uses Airflow as the jump host, and removes the rule on exit. SSH trusts the first connection within that run. If a job was forcibly terminated, check for its `dp-runner-RUN_ID-RUN_ATTEMPT` rule and arrange authorized cleanup.
 
-Save the following as `deploy/ansible/bootstrap.yml`. It mounts the data disk before installing Docker. Docker named volumes then live on that disk. The blank-disk check deliberately stops on existing partitions or an unexpected signature.
-
-```yaml
-- hosts: platform
-  become: true
-  tasks:
-    - name: Mount the persistent data disk
-      ansible.builtin.shell: |
-        set -eu
-        dev=/dev/disk/by-id/google-platform-data
-        test -b "$dev"
-        fs=$(lsblk -dnro FSTYPE "$dev")
-        if [ -z "$fs" ]; then
-          test "$(lsblk -nro TYPE "$dev" | wc -l)" -eq 1
-          test -z "$(wipefs -n --noheadings -o TYPE "$dev")"
-          mkfs.ext4 "$dev"
-        else
-          test "$fs" = ext4
-        fi
-        uuid=$(blkid -s UUID -o value "$dev")
-        mkdir -p /srv/platform
-        if ! findmnt --fstab --mountpoint /srv/platform >/dev/null; then
-          echo "UUID=$uuid /srv/platform ext4 defaults 0 2" >> /etc/fstab
-        fi
-        mountpoint -q /srv/platform || mount /srv/platform
-        test "$(findmnt -no UUID /srv/platform)" = "$uuid"
-    - name: Set Docker data directory before first startup
-      ansible.builtin.file:
-        path: /etc/docker
-        state: directory
-    - ansible.builtin.copy:
-        dest: /etc/docker/daemon.json
-        content: '{"data-root":"/srv/platform/docker"}'
-    - name: Install Ubuntu Docker and Compose v2 packages
-      ansible.builtin.apt:
-        name: [docker.io, docker-compose-v2]
-        update_cache: true
-    - ansible.builtin.systemd_service:
-        name: docker
-        enabled: true
-        state: started
-    - name: Verify the live Docker data directory
-      ansible.builtin.shell: docker info --format '{{ "{{.DockerRootDir}}" }}' | grep -Fx /srv/platform/docker
-    - ansible.builtin.file:
-        path: /opt/platform
-        state: directory
-    - name: Install the role's Compose files
-      ansible.builtin.copy:
-        src: "../compose/{{ inventory_hostname }}/"
-        dest: /opt/platform/
-```
-
-Use GCE internal DNS with the actual VM names (`dp-kafka`, `dp-hive`, and so on). Where the container resolver requires a fully qualified name, use `dp-ROLE.ZONE.c.PROJECT.internal` for zonal DNS, or render Compose `extra_hosts` entries from `private_ips`. Use the same names in Kafka advertisements and TLS certificates.
-
-```bash
-ansible-playbook deploy/ansible/bootstrap.yml
-ansible platform -b -m command -a 'docker compose version'
-```
+The [bootstrap playbook](deploy/ansible/bootstrap.yml) checks the attached disk before formatting, mounts it at `/srv/platform`, and verifies Docker uses `/srv/platform/docker` and can run Compose v2.
 
 ## 5. Install and check the services
 
-Prepare the following files under `deploy/compose/<role>/` **before** running bootstrap. Each directory gets a `compose.yaml`. Deploy role-specific secrets as protected files to `/opt/platform` separately, using Ansible Vault or GitHub environment secrets. Run host commands in `/opt/platform` with Docker privileges. Throughout this section, `dc` means:
+Prepare each role's `compose.yaml` and related files under `deploy/compose/<role>/`. Copy the role's files to the corresponding host's `/opt/platform` directory and deploy secrets separately as protected files using Ansible Vault or GitHub environment secrets.
+
+Use the actual GCE VM names (`dp-kafka`, `dp-hive`, and so on). For zonal DNS, use `dp-ROLE.ZONE.c.PROJECT.internal` where a container needs a fully qualified name, or render Compose `extra_hosts` entries from Terraform's `private_ips`. Use the same names in Kafka advertisements and TLS certificates.
+
+Run host commands in `/opt/platform` with Docker privileges. Throughout this section, `dc` means:
 
 ```bash
 cd /opt/platform
@@ -886,7 +810,7 @@ case "${1:?choose deploy, stop, start, or destroy}" in
   *) exit 2 ;;
 esac
 
-# Place the step 4 temporary firewall, SSH and inventory block here.
+# Set up temporary runner SSH access and the inventory as in deploy/bootstrap.sh.
 ```
 
 After inventory and SSH setup, the lifecycle script continues with the following commands. Wrap the per-service setup and readiness commands in step 5 as Ansible tasks before enabling unattended deployment. In particular, a successful `compose up` alone does not establish database, broker, or API readiness.
