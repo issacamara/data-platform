@@ -82,10 +82,30 @@
       ignore_errors: true
       no_log: true
 
+    - name: Inspect Ranger startup when its API remains unavailable
+      when: ranger_ready.status | default(-1) != 200 or ranger_ready.json.name | default('') != 'trino'
+      ansible.builtin.shell: |
+        cid=$(docker compose ps -a -q ranger)
+        if [ -z "$cid" ]; then
+          echo "Ranger container is missing"
+          exit 0
+        fi
+        docker inspect --format 'state={{ "{{.State.Status}}" }} exit={{ "{{.State.ExitCode}}" }} oom={{ "{{.State.OOMKilled}}" }} restarts={{ "{{.RestartCount}}" }}' "$cid"
+        timeout --kill-after=5s 15s docker logs --tail 600 "$cid" 2>&1 |
+          grep -Eio 'Ranger setup (started|finished)|Ranger Admin process (started|exited)|Ranger Admin Service failed to start|UnknownHostException|Connection refused|connect timed out|password authentication failed|no pg_hba.conf entry|permission denied|No space left on device|OutOfMemoryError|could not connect|schema setup failed|no main manifest attribute|Error: Could not find or load main class|patch is being executed|being executed by host|Address already in use|UnsupportedClassVersionError|Starting ProtocolHandler' |
+          sort | uniq -c
+      args:
+        chdir: /opt/platform
+      register: ranger_startup
+      changed_when: false
+
     - name: Require a ready and authenticated Ranger API
       ansible.builtin.assert:
         that: ranger_ready.status | default(-1) == 200 and ranger_ready.json.name | default('') == 'trino'
-        fail_msg: "Ranger Trino service definition did not become ready. HTTP status {{ ranger_ready.status | default(-1) }}."
+        fail_msg: |
+          Ranger Trino service definition did not become ready. HTTP status {{ ranger_ready.status | default(-1) }}.
+          {{ ranger_ready.msg | default('') | regex_findall('(?i)connection refused|connection reset|timed out|remote end closed connection|no route to host') | unique | join(', ') }}
+          {{ ranger_startup.stdout | default('') }}
 
     - name: Register Trino and install the analyst policies
       ansible.builtin.command:
