@@ -26,6 +26,8 @@ def main():
         )
         try:
             with urlopen(request, timeout=10) as response:
+                if response.status == 204:
+                    return None
                 return json.load(response)
         except HTTPError as error:
             if allow_missing and error.code == 404:
@@ -36,16 +38,9 @@ def main():
     api(f"{public}/servicedef/name/trino")
     if api("/service/xusers/users/userName/analyst", allow_missing=True) is None:
         api(
-            "/service/xusers/secure/users",
+            "/service/xusers/users/external",
             method="POST",
-            payload={
-                "name": "analyst",
-                "description": "Demo Trino analyst",
-                "userRoleList": ["ROLE_USER"],
-                "userSource": 1,
-                "isVisible": 1,
-                "status": 1,
-            },
+            payload={"name": "analyst"},
         )
 
     if api(f"{public}/service/name/{service}", allow_missing=True) is None:
