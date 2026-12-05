@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-FROM apache/spark@sha256:39321d67b23e2e0953f81b60778f74bf40c40a18dfb0e881e6a38593fa60afa1
+FROM apache/spark@sha256:e837540b1b680e7e2b1e2801f0828c6ff59f5d62b09d30a1b0097a020bd83dd4
 
 # Spark 3.5.5, Scala 2.12, Iceberg 1.8.1.
 ADD --chmod=0644 --checksum=sha256:a42f6e3f89943ddc67d35738f822396970d0c83d5688c7614099a810aeabf9e0 https://repo.maven.apache.org/maven2/org/apache/iceberg/iceberg-spark-runtime-3.5_2.12/1.8.1/iceberg-spark-runtime-3.5_2.12-1.8.1.jar /opt/spark/jars/iceberg-spark-runtime-3.5_2.12-1.8.1.jar
