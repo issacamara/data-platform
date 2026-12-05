@@ -1,0 +1,19 @@
+services:
+  trino:
+    image: ${TRINO_IMAGE:?set the Trino image digest}
+    hostname: dp-trino
+    mem_limit: 4g
+    restart: unless-stopped
+    ports: ["8443:8443"]
+    volumes:
+      - ./config.properties:/etc/trino/config.properties:ro
+      - ./password-authenticator.properties:/etc/trino/password-authenticator.properties:ro
+      - ./password.db:/etc/trino/password.db:ro
+      - ./access-control.properties:/etc/trino/access-control.properties:ro
+      - ./ranger-trino-security.xml:/etc/trino/ranger-trino-security.xml:ro
+      - ./catalog:/etc/trino/catalog:ro
+      - ./tls/server.pem:/etc/trino/server.pem:ro
+      - ./tls/server.crt:/etc/trino/server.crt:ro
+      - trino-data:/data/trino
+volumes:
+  trino-data: {}

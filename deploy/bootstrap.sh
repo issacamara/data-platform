@@ -9,6 +9,9 @@ fi
 if [[ ${INSTALL_ANALYTICS:-false} == true ]]; then
   : "${DEMO_DATABASE_PASSWORDS:?}"
 fi
+if [[ ${INSTALL_ACCESS:-false} == true ]]; then
+  : "${DEMO_DATABASE_PASSWORDS:?}" "${DEMO_ACCESS_PASSWORDS:?}"
+fi
 umask 077
 ssh_dir=$(mktemp -d "$RUNNER_TEMP/demo-ssh.XXXXXX")
 printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
@@ -69,4 +72,7 @@ if [[ ${INSTALL_OZONE:-false} == true ]]; then
 fi
 if [[ ${INSTALL_ANALYTICS:-false} == true ]]; then
   timeout --kill-after=15s 25m ansible-playbook deploy/ansible/install-analytics.yml
+fi
+if [[ ${INSTALL_ACCESS:-false} == true ]]; then
+  timeout --kill-after=15s 20m ansible-playbook deploy/ansible/install-access.yml
 fi

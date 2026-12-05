@@ -296,134 +296,15 @@ Spark uses Iceberg 1.8.1, the Hive Metastore catalog and Ozone S3 storage. The s
 
 ### Ranger and Trino
 
-Build the Ranger Admin image from the Apache release on an amd64 build machine. The release build requires Maven and its supported JDK. Its Docker build files supply the PostgreSQL driver. Replace the sample installation properties with deployment values at runtime. [Apache Ranger Docker build](https://github.com/apache/ranger/blob/release-ranger-2.6.0/dev-support/ranger-docker/README.md)
+After Hive and Spark pass their checks, dispatch the access-control install through the `demo` approval gate.
 
 ```bash
-git clone --depth 1 --branch release-ranger-2.6.0 https://github.com/apache/ranger.git "$RUNNER_TEMP/ranger"
-(
-  cd "$RUNNER_TEMP/ranger"
-  mvn clean package -DskipTests
-  cd dev-support/ranger-docker
-  mkdir -p dist
-  cp ../../target/ranger-*-admin.tar.gz ../../target/version dist/
-  ./download-archives.sh
-  export RANGER_DB_TYPE=postgres
-  docker compose -f docker-compose.ranger-base.yml build
-  docker compose -f docker-compose.ranger.yml -f docker-compose.ranger-postgres.yml build ranger
-  docker tag ranger:latest "ghcr.io/issacamara/data-platform-ranger:${GITHUB_SHA}"
-  docker push "ghcr.io/issacamara/data-platform-ranger:${GITHUB_SHA}"
-)
+gh workflow run bootstrap-demo.yml --ref main -f install_access=true
 ```
 
-Take the release's `scripts/ranger-admin-install-postgres.properties` as `install.properties`. Set `DB_FLAVOR=POSTGRES`, `db_host=dp-postgres`, `db_name=ranger`, `db_user=ranger`, `db_password`, and `SQL_CONNECTOR_JAR=/usr/share/java/postgresql.jar`. Use the release's separate-DBA mode with the database owner provisioned above. Set the initial Admin password and turn off the optional Solr audit destination for this deployment. Mount the rendered properties at the image's actual install path, resolving its Admin symlink first:
+The [access playbook](deploy/ansible/install-access.yml) builds Ranger Admin 2.6.0 from the checksum-verified Apache distribution and deploys digest-pinned Trino 484. Ranger uses the existing PostgreSQL `ranger` database. The `demo` environment uses `DEMO_ACCESS_PASSWORDS` with `ranger_admin`, `ranger_tagsync`, `ranger_usersync`, `ranger_keyadmin`, `analyst` and `trino_shared_secret` keys.
 
-```bash
-sudo docker run --rm --entrypoint sh "$RANGER_IMAGE" -c 'readlink -f "$RANGER_HOME/admin/install.properties"'
-```
-
-In Ranger Compose, name the service `ranger`, publish `6080:6080`, and mount the properties at the returned path. Run the release setup and Admin service (omit the upstream sample-service seeding script). Persist the configured Admin installation or rerun its supported schema/setup checks on container replacement.
-
-```yaml
-services:
-  ranger:
-    image: ${RANGER_IMAGE:?required}
-    restart: unless-stopped
-    ports: ["6080:6080"]
-    volumes:
-      - "./install.properties:${RANGER_INSTALL_PATH:?resolved path}:ro"
-
-    entrypoint: ["/bin/bash", "-ec"]
-    command:
-      - |
-        cd "$${RANGER_HOME}/admin"
-        ./setup.sh
-        ./ews/ranger-admin-services.sh start
-        pid=$$(pgrep -f '[o]rg.apache.ranger.server.tomcat.EmbeddedServer' | head -1)
-        test -n "$$pid"
-        exec tail --pid="$$pid" -f /dev/null
-```
-
-**Ranger host.** Start Admin and register the Trino service. Supply the initial admin credential as `RANGER_PASSWORD`. Through the local Ranger UI, create one allow policy for each row below. The two test tables already exist in Hive Metastore. Grant the Trino service identity permission to download policies in the Ranger service configuration when required by the selected plugin authentication mode.
-
-```bash
-dc up -d ranger
-curl -fsS -u "admin:$RANGER_PASSWORD" http://localhost:6080/service/public/v2/api/servicedef/name/trino >/dev/null
-curl --fail-with-body -u "admin:$RANGER_PASSWORD" -H 'Content-Type: application/json' \
-  -d '{"name":"telecom-trino","type":"trino","configs":{"username":"trino","jdbc.driverClassName":"io.trino.jdbc.TrinoDriver","jdbc.url":"jdbc:trino://dp-trino:8443"}}' \
-  http://localhost:6080/service/public/v2/api/service
-```
-
-| Ranger resource | Recipient | Permission |
-| --- | --- | --- |
-| Query ID `*` | `analyst` | Execute |
-| Trino user `analyst` | `analyst` | Impersonate |
-| Catalog `telecom`, schema `install`, table `allowed`, column `*` | `analyst` | Select |
-
-**Trino host.** Mount the following files into `/etc/trino` in the official Trino image. This example uses Trino 484 configuration names. Keep the image's packaged JVM configuration. Use a stable `node.id` and writable data directory in `node.properties`. Create a demo TLS key pair with a hostname matching the CLI connection, a password file for the analyst, and a shared internal secret. Keep the generated files on the persistent disk. Install `apache2-utils` and `openssl` for these commands.
-
-Copy the packaged `/etc/trino` directory out of the pinned image before adding the configuration files so the image's JVM and node defaults are available.
-
-```bash
-cid=$(sudo docker create "$TRINO_IMAGE")
-mkdir -p etc
-sudo docker cp "$cid:/etc/trino/." etc/
-sudo docker rm "$cid"
-```
-
-```bash
-umask 077
-mkdir -p etc/catalog
-openssl req -x509 -newkey rsa:3072 -nodes -days 90 -subj '/CN=dp-trino' \
-  -addext 'subjectAltName=DNS:dp-trino,DNS:localhost' -keyout etc/server.key -out etc/server.crt
-cat etc/server.key etc/server.crt > etc/server.pem
-htpasswd -B -C 10 -c etc/password.db analyst
-openssl rand -hex 32 > etc/internal.secret
-```
-
-| File | Contents or settings |
-| --- | --- |
-| `config.properties` | One setting per line: `coordinator=true`, `node-scheduler.include-coordinator=true`, `discovery.uri=http://localhost:8080`, `http-server.https.enabled=true`, `http-server.https.port=8443`, `http-server.https.keystore.path=/etc/trino/server.pem`, `http-server.authentication.type=PASSWORD`, `internal-communication.shared-secret=<contents of internal.secret>` |
-| `password-authenticator.properties` | `password-authenticator.name=file` and `file.password-file=/etc/trino/password.db` |
-| `access-control.properties` | `access-control.name=ranger`, `ranger.service.name=telecom-trino`, `ranger.plugin.config.resource=/etc/trino/ranger-trino-security.xml` |
-| `catalog/telecom.properties` | `connector.name=iceberg`, `iceberg.catalog.type=hive_metastore`, `hive.metastore.uri=thrift://dp-hive:9083`, `fs.s3.enabled=true`, `s3.endpoint=http://dp-ozone:9878`, `s3.region=us-east-1`, `s3.path-style-access=true`, `s3.aws-access-key=<demo access ID>`, `s3.aws-secret-key=<demo secret>` |
-
-Save as `deploy/compose/trino/compose.yaml`. 
-
-```yaml
-services:
-  trino:
-    image: ${TRINO_IMAGE:?required}
-    restart: unless-stopped
-    ports: ["8443:8443"]
-    volumes:
-      - ./etc:/etc/trino:ro
-      - trino-data:/data/trino
-volumes:
-  trino-data: {}
-```
-
-Save this as `etc/ranger-trino-security.xml`. Give the service UID read access to the mounted configs and secret files. Publish only the HTTPS listener on the host.
-
-```xml
-<configuration>
-  <property>
-    <name>ranger.plugin.trino.policy.rest.url</name>
-    <value>http://dp-ranger:6080</value>
-  </property>
-</configuration>
-```
-
-```bash
-dc up -d trino
-# Run with the Trino CLI and the generated certificate on the same host.
-# The CLI prompts for the analyst password on each invocation.
-trino --server https://localhost:8443 --truststore-path etc/server.crt \
-  --user analyst --password --execute 'SELECT marker FROM telecom.install.allowed'
-trino --server https://localhost:8443 --truststore-path etc/server.crt \
-  --user analyst --password --execute 'SELECT marker FROM telecom.install.restricted'
-```
-
-Expect `42` from the first query and an explicit access-denied error from the second. A TLS or connection failure fails the installation check. [Trino Ranger configuration](https://trino.io/docs/current/security/ranger-access-control.html)
+Ranger registers `telecom-trino` and lets the analyst execute queries and select from `telecom.install.allowed`. A separate policy explicitly denies selection from `telecom.install.restricted`. Trino publishes HTTPS on port 8443 and uses the Hive catalog and Ozone warehouse. The smoke test expects marker `42` through authenticated Trino SQL and an explicit access denial on the restricted table.
 
 ### NiFi
 

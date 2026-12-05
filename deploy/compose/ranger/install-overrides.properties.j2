@@ -1,0 +1,16 @@
+DB_FLAVOR=POSTGRES
+SQL_CONNECTOR_JAR=/usr/share/java/postgresql.jar
+setup_mode=SeparateDBA
+db_host=dp-postgres.{{ demo_dns_suffix }}
+db_name=ranger
+db_user=ranger
+db_password={{ database_passwords.ranger }}
+rangerAdmin_password={{ access_passwords.ranger_admin }}
+rangerTagsync_password={{ access_passwords.ranger_tagsync }}
+rangerUsersync_password={{ access_passwords.ranger_usersync }}
+keyadmin_password={{ access_passwords.ranger_keyadmin }}
+audit_store=
+authentication_method=NONE
+policymgr_external_url=http://dp-ranger.{{ demo_dns_suffix }}:6080
+RANGER_ADMIN_LOG_DIR=/var/log/ranger
+RANGER_PID_DIR_PATH=/var/run/ranger
