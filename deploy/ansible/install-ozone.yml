@@ -1,0 +1,117 @@
+---
+- name: Install and verify Ozone
+  hosts: ozone
+  gather_facts: false
+  become: true
+  vars:
+    ozone_image: apache/ozone@sha256:7e1a0aeb319c834078f65a45ace78e78d2b39a298705a8659f65a83c6dc16998 # 2.2.2
+  tasks:
+    - name: Copy Ozone Compose file
+      ansible.builtin.copy:
+        src: ../compose/ozone/compose.yaml
+        dest: /opt/platform/compose.yaml
+        mode: '0644'
+
+    - name: Set the pinned Ozone image
+      ansible.builtin.copy:
+        content: "OZONE_IMAGE={{ ozone_image }}\n"
+        dest: /opt/platform/.env
+        mode: '0600'
+
+    - name: Initialize Ozone and verify the warehouse
+      block:
+        - name: Start SCM, then the remaining Ozone daemons
+          ansible.builtin.command:
+            cmd: "timeout --kill-after=5s 5m docker compose up -d {{ item }}"
+            chdir: /opt/platform
+          loop: [scm, 'om datanode s3g']
+          register: ozone_up
+          changed_when: ozone_up.stderr is search('Created|Recreated|Started')
+
+        - name: Wait for SCM to exit safe mode
+          ansible.builtin.command:
+            cmd: timeout --kill-after=5s 200s docker compose exec -T scm ozone admin safemode wait --timeout 180
+            chdir: /opt/platform
+          register: ozone_safemode
+          until: ozone_safemode.rc == 0
+          retries: 1
+          delay: 5
+          changed_when: false
+
+        - name: Wait for a healthy DataNode
+          ansible.builtin.command:
+            cmd: >-
+              timeout --kill-after=5s 20s docker compose exec -T scm
+              ozone admin datanode list --operational-state IN_SERVICE --node-state HEALTHY --json
+            chdir: /opt/platform
+          register: ozone_datanodes
+          until: ozone_datanodes.rc == 0 and (ozone_datanodes.stdout | from_json | length > 0)
+          retries: 8
+          delay: 5
+          changed_when: false
+
+        - name: Inspect the warehouse bucket
+          ansible.builtin.command:
+            cmd: timeout --kill-after=5s 30s docker compose exec -T om ozone sh bucket info /s3v/warehouse
+            chdir: /opt/platform
+          register: ozone_warehouse
+          changed_when: false
+          failed_when: ozone_warehouse.rc != 0 and 'BUCKET_NOT_FOUND' not in ozone_warehouse.stderr
+
+        - name: Create the warehouse bucket if needed
+          when: ozone_warehouse.rc != 0
+          ansible.builtin.command:
+            cmd: >-
+              timeout --kill-after=5s 30s docker compose exec -T om
+              ozone sh bucket create --layout obs --type RATIS --replication 1 /s3v/warehouse
+            chdir: /opt/platform
+
+        - name: Wait for the S3 gateway to serve the warehouse bucket
+          ansible.builtin.command: >-
+            curl --silent --show-error --fail --head --connect-timeout 5 --max-time 12
+            --aws-sigv4 aws:amz:us-east-1:s3 --user hadoop:ozone-smoke http://127.0.0.1:9878/warehouse
+          register: ozone_gateway
+          until: ozone_gateway.rc == 0
+          retries: 8
+          delay: 5
+          changed_when: false
+
+        - name: Write, read and remove a smoke object through the S3 gateway
+          ansible.builtin.shell: |
+            set -eu
+            payload=ozone-install-smoke
+            object_url="http://127.0.0.1:9878/warehouse/$SMOKE_KEY"
+            s3() {
+              curl --silent --show-error --fail-with-body --connect-timeout 5 --max-time 20 \
+                --aws-sigv4 aws:amz:us-east-1:s3 --user hadoop:ozone-smoke "$@"
+            }
+            trap 's3 -X DELETE "$object_url" >/dev/null' EXIT
+            s3 -X PUT --data-binary "$payload" "$object_url"
+            test "$(s3 "$object_url")" = "$payload"
+            s3 -X DELETE "$object_url"
+            trap - EXIT
+          environment:
+            SMOKE_KEY: "install-smoke/{{ lookup('ansible.builtin.env', 'GITHUB_RUN_ID') }}-{{ lookup('ansible.builtin.env', 'GITHUB_RUN_ATTEMPT') }}"
+          register: ozone_smoke
+          until: ozone_smoke.rc == 0
+          retries: 3
+          delay: 10
+          changed_when: false
+
+      rescue:
+        - name: Collect recent Ozone daemon logs
+          ansible.builtin.command:
+            cmd: timeout --kill-after=5s 15s docker compose logs --no-color --tail 40
+            chdir: /opt/platform
+          register: ozone_logs
+          changed_when: false
+          failed_when: false
+
+        - name: Report the Ozone installation failure
+          ansible.builtin.fail:
+            msg: |
+              {{ ansible_failed_task.name }} failed.
+              {{ ansible_failed_result.stdout | default('') }}
+              {{ ansible_failed_result.stderr | default('') }}
+              {{ ozone_logs.stdout | default('') }}
+              {{ ozone_logs.stderr | default('') }}

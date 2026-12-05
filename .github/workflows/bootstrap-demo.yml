@@ -7,6 +7,10 @@ on:
         description: Install and verify PostgreSQL and Kafka after bootstrap
         type: boolean
         default: false
+      install_ozone:
+        description: Install and verify Ozone after bootstrap
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -19,7 +23,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: demo
-    timeout-minutes: 30
+    timeout-minutes: 35
     permissions:
       contents: read
       id-token: write
@@ -45,6 +49,7 @@ jobs:
           TF_VAR_zone: ${{ vars.GCP_ZONE }}
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
           INSTALL_CORE: ${{ inputs.install_core }}
+          INSTALL_OZONE: ${{ inputs.install_ozone }}
           KAFKA_CLUSTER_ID: ${{ vars.KAFKA_CLUSTER_ID }}
           DEMO_DATABASE_PASSWORDS: ${{ inputs.install_core && secrets.DEMO_DATABASE_PASSWORDS || '' }}
         run: bash deploy/bootstrap.sh
