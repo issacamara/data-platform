@@ -37,6 +37,9 @@ for line in sys.stdin:
         if fragment in line and location not in reported:
             print(f"Ranger database diagnostic {location}", flush=True)
             reported.add(location)
+    # Installer [E] lines name properties and paths; skip any that mention a password.
+    if "[E]" in line and "password" not in line.lower():
+        print("Ranger installer error: " + line.split("[E]", 1)[1].strip()[:160], flush=True)
     # Forward fixed diagnostic tokens only.
     for match in re.finditer(
         r"Ranger installer exit=[0-9]+ line=[0-9]+|"
