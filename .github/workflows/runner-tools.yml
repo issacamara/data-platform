@@ -1,0 +1,33 @@
+name: Verify deployment runner tools
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Install Git, Ansible, and OpenSSH
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends git ansible-core openssh-client
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Install Google Cloud CLI
+        uses: google-github-actions/setup-gcloud@v3
+
+      - name: Verify installed tools
+        run: |
+          git --version
+          terraform version
+          ansible --version
+          gcloud help version
+          gcloud version --quiet
+          ssh -V
