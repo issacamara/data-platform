@@ -1,0 +1,17 @@
+# Terraform local state, plans, and environment inputs
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+*.tfvars
+*.tfvars.json
+crash.log
+crash.*.log
+
+# Local deployment credentials and generated files
+.env
+.env.*
+!.env.example
+.vault-password
+*.retry
