@@ -1,0 +1,108 @@
+terraform {
+  required_version = ">= 1.6, < 2.0"
+  required_providers {
+    google = { source = "hashicorp/google", version = "~> 7.0" }
+  }
+  backend "gcs" {
+    prefix = "platform/demo"
+  }
+}
+variable "project" { type = string }
+variable "region" { type = string }
+variable "zone" { type = string }
+variable "image" { type = string }
+variable "public_key" { type = string }
+
+provider "google" {
+  project = var.project
+  region  = var.region
+  zone    = var.zone
+}
+resource "google_compute_network" "demo" {
+  name                    = "dp-demo"
+  auto_create_subnetworks = false
+}
+resource "google_compute_subnetwork" "demo" {
+  name          = "dp-demo"
+  network       = google_compute_network.demo.id
+  ip_cidr_range = "10.42.0.0/24"
+}
+resource "google_compute_router" "demo" {
+  name    = "dp-demo"
+  network = google_compute_network.demo.id
+}
+resource "google_compute_router_nat" "demo" {
+  name                               = "dp-egress"
+  router                             = google_compute_router.demo.name
+  nat_ip_allocate_option             = "AUTO_ONLY"
+  source_subnetwork_ip_ranges_to_nat = "LIST_OF_SUBNETWORKS"
+  subnetwork {
+    name                    = google_compute_subnetwork.demo.id
+    source_ip_ranges_to_nat = ["ALL_IP_RANGES"]
+  }
+}
+resource "google_compute_address" "private" {
+  for_each     = local.hosts
+  name         = "dp-${each.key}"
+  address_type = "INTERNAL"
+  subnetwork   = google_compute_subnetwork.demo.id
+}
+resource "google_compute_disk" "data" {
+  for_each = local.hosts
+  name     = "dp-${each.key}-data"
+  type     = "pd-balanced"
+  size     = 30
+}
+resource "google_compute_instance" "vm" {
+  for_each     = local.hosts
+  name         = "dp-${each.key}"
+  machine_type = each.value
+  tags         = ["dp-host", "dp-${each.key}"]
+  metadata     = { ssh-keys = "deploy:${var.public_key}", block-project-ssh-keys = "TRUE" }
+  boot_disk {
+    initialize_params {
+      image = var.image
+      size  = 20
+    }
+  }
+  attached_disk {
+    source      = google_compute_disk.data[each.key].id
+    device_name = "platform-data"
+  }
+  network_interface {
+    subnetwork = google_compute_subnetwork.demo.id
+    network_ip = google_compute_address.private[each.key].address
+    dynamic "access_config" {
+      for_each = each.key == "airflow" ? [1] : []
+      content {}
+    }
+  }
+}
+locals {
+  paths = {
+    ssh      = { from = ["airflow"], to = ["host"], port = "22" }
+    postgres = { from = ["airflow", "hive", "ranger"], to = ["postgres"], port = "5432" }
+    kafka    = { from = ["nifi", "spark", "atlas"], to = ["kafka"], port = "9092" }
+    s3       = { from = ["spark", "trino", "hive"], to = ["ozone"], port = "9878" }
+    catalog  = { from = ["spark", "trino"], to = ["hive"], port = "9083" }
+    policy   = { from = ["trino"], to = ["ranger"], port = "6080" }
+    query    = { from = ["airflow"], to = ["trino"], port = "8443" }
+  }
+}
+resource "google_compute_firewall" "internal" {
+  for_each    = local.paths
+  name        = "dp-${each.key}"
+  network     = google_compute_network.demo.id
+  source_tags = [for s in each.value.from : "dp-${s}"]
+  target_tags = [for s in each.value.to : "dp-${s}"]
+  allow {
+    protocol = "tcp"
+    ports    = [each.value.port]
+  }
+}
+output "private_ips" {
+  value = { for k, v in google_compute_address.private : k => v.address }
+}
+output "jump_ip" {
+  value = google_compute_instance.vm["airflow"].network_interface[0].access_config[0].nat_ip
+}
