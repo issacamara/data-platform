@@ -30,6 +30,11 @@ def main():
                     return None
                 return json.load(response)
         except HTTPError as error:
+            if method in {"POST", "PUT"} and "/policy" in path:
+                details = error.read(2048).decode(errors="replace")
+                raise RuntimeError(
+                    f"Ranger rejected {payload['name']} (HTTP {error.code}): {details}"
+                ) from None
             raise RuntimeError(f"Ranger {method} {path} returned HTTP {error.code}") from None
 
     public = "/service/public/v2/api"
@@ -59,11 +64,11 @@ def main():
             },
         )
 
-    existing = {
-        policy["name"]
+    existing = [
+        policy
         for policy in api(f"{public}/policy?{urlencode({'serviceName': service})}")
         if policy["service"] == service
-    }
+    ]
     policies = (
         ("demo-analyst-execute", {"queryid": "*"}, "execute", False),
         ("demo-analyst-identity", {"trinouser": "analyst"}, "impersonate", False),
@@ -76,7 +81,38 @@ def main():
         }, "select", True),
     )
     for name, resources, access, deny in policies:
-        if name in existing:
+        items_key = "denyPolicyItems" if deny else "policyItems"
+        item = {"users": ["analyst"], "accesses": [{"type": access, "isAllowed": True}]}
+        deployed = next(
+            (
+                policy for policy in existing
+                if policy["name"] == name or (
+                    policy.get("policyType") in (None, 0)
+                    and set(policy["resources"]) == set(resources)
+                    and all(
+                        policy["resources"][key]["values"] == [value]
+                        and not policy["resources"][key].get("isExcludes")
+                        and not policy["resources"][key].get("isRecursive")
+                        for key, value in resources.items()
+                    )
+                )
+            ),
+            None,
+        )
+        if deployed:
+            items = deployed.get(items_key) or []
+            if not any(
+                "analyst" in (entry.get("users") or [])
+                and any(
+                    grant["type"] == access and grant.get("isAllowed")
+                    for grant in entry.get("accesses", [])
+                )
+                for entry in items
+            ):
+                items.append(item)
+                deployed[items_key] = items
+                api(f"{public}/policy/{deployed['id']}", method="PUT", payload=deployed)
+                print(f"Updated {deployed['name']}")
             continue
         api(
             f"{public}/policy",
@@ -90,9 +126,7 @@ def main():
                     key: {"values": [value], "isExcludes": False, "isRecursive": False}
                     for key, value in resources.items()
                 },
-                "denyPolicyItems" if deny else "policyItems": [
-                    {"users": ["analyst"], "accesses": [{"type": access, "isAllowed": True}]}
-                ],
+                items_key: [item],
             },
         )
         print(f"Created {name}")

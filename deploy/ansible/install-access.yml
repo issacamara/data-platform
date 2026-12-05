@@ -81,7 +81,7 @@
       until: ranger_policy_seed.rc == 0
       retries: 6
       delay: 5
-      changed_when: ranger_policy_seed.stdout is search('Created ')
+      changed_when: ranger_policy_seed.stdout is search('Created |Updated ')
       no_log: true
 
 - name: Install Trino and verify both access decisions
