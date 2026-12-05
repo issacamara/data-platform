@@ -59,5 +59,5 @@ trap 'exit 143' TERM
 
 ansible-playbook deploy/ansible/bootstrap.yml
 if [[ ${INSTALL_CORE:-false} == true ]]; then
-  ansible-playbook deploy/ansible/install-core.yml
+  timeout --kill-after=15s 15m ansible-playbook deploy/ansible/install-core.yml
 fi
