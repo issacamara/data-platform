@@ -30,7 +30,9 @@
 
         - name: Wait for SCM to exit safe mode
           ansible.builtin.command:
-            cmd: timeout --kill-after=5s 200s docker compose exec -T scm ozone admin safemode wait --timeout 180
+            cmd: >-
+              timeout --kill-after=5s 140s docker compose exec -T --interactive=false scm
+              ozone admin safemode wait --timeout 120
             chdir: /opt/platform
           register: ozone_safemode
           until: ozone_safemode.rc == 0
@@ -41,7 +43,7 @@
         - name: Wait for a healthy DataNode
           ansible.builtin.command:
             cmd: >-
-              timeout --kill-after=5s 20s docker compose exec -T scm
+              timeout --kill-after=5s 20s docker compose exec -T --interactive=false scm
               ozone admin datanode list --operational-state IN_SERVICE --node-state HEALTHY --json
             chdir: /opt/platform
           register: ozone_datanodes
@@ -52,7 +54,9 @@
 
         - name: Inspect the warehouse bucket
           ansible.builtin.command:
-            cmd: timeout --kill-after=5s 30s docker compose exec -T om ozone sh bucket info /s3v/warehouse
+            cmd: >-
+              timeout --kill-after=5s 30s docker compose exec -T --interactive=false om
+              ozone sh bucket info /s3v/warehouse
             chdir: /opt/platform
           register: ozone_warehouse
           changed_when: false
@@ -62,7 +66,7 @@
           when: ozone_warehouse.rc != 0
           ansible.builtin.command:
             cmd: >-
-              timeout --kill-after=5s 30s docker compose exec -T om
+              timeout --kill-after=5s 30s docker compose exec -T --interactive=false om
               ozone sh bucket create --layout obs --type RATIS --replication 1 /s3v/warehouse
             chdir: /opt/platform
 
