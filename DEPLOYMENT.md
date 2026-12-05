@@ -204,103 +204,68 @@ The [bootstrap playbook](deploy/ansible/bootstrap.yml) checks the attached disk 
 
 ## 5. Install and check the services
 
+Once the bootstrap workflow is on `main`, install and verify PostgreSQL and Kafka through the existing `demo` approval gate.
+
+```bash
+gh workflow run bootstrap-demo.yml --ref main -f install_core=true
+```
+
+The `demo` environment uses a `DEMO_DATABASE_PASSWORDS` JSON secret with `admin`, `metastore`, `ranger` and `airflow` keys and a `KAFKA_CLUSTER_ID` variable. Keep the secret and cluster ID stable for the lifetime of their data volumes. The [installation playbook](deploy/ansible/install-core.yml) pins the images, verifies each application database login and checks the Kafka installation topic.
+
 Prepare each role's `compose.yaml` and related files under `deploy/compose/<role>/`. Copy the role's files to the corresponding host's `/opt/platform` directory and deploy secrets separately as protected files using Ansible Vault or GitHub environment secrets.
 
 Use the actual GCE VM names (`dp-kafka`, `dp-hive`, and so on). For zonal DNS, use `dp-ROLE.ZONE.c.PROJECT.internal` where a container needs a fully qualified name, or render Compose `extra_hosts` entries from Terraform's `private_ips`. Use the same names in Kafka advertisements and TLS certificates.
 
-Run host commands in `/opt/platform` with Docker privileges. Throughout this section, `dc` means:
+Open a root shell on the host before running these commands. This allows access to the protected `/opt/platform` directory. Throughout this section, `dc` means:
 
 ```bash
 cd /opt/platform
-dc() { sudo docker compose "$@"; }
+dc() { docker compose "$@"; }
 ```
 
 Use named volumes for state, declare them at the top level of each Compose file, and set the image references in each host's `.env` to the selected digest. Mount config files at the image paths named below. Pin images as a compatible set and qualify the set with the smoke tests before using it for a demo.
 
 ### PostgreSQL
 
-Example `deploy/compose/postgres/compose.yaml` for PostgreSQL 16. Mount a root-provisioned password file readable by the image's database user.
-
-```yaml
-services:
-  postgres:
-    image: ${POSTGRES_IMAGE:?select PostgreSQL 16 digest}
-    restart: unless-stopped
-    ports: ["5432:5432"]
-    environment:
-      POSTGRES_PASSWORD_FILE: /run/secrets/pg_admin
-    secrets: [pg_admin]
-    volumes: ["pgdata:/var/lib/postgresql/data"]
-secrets:
-  pg_admin:
-    file: ./pg_admin
-volumes:
-  pgdata: {}
-```
+Copy the [PostgreSQL role files](deploy/compose/postgres/) to the host. Set `POSTGRES_IMAGE` in `.env` and provision `/opt/platform/pg_admin` as a protected file readable by the image's database user.
 
 **Postgres host.** Start the server and provision the three databases. Provide the three application passwords through protected inputs. On repeated runs, this script retains existing roles and databases.
 
 ```bash
 dc up -d
-until dc exec -T postgres pg_isready -U postgres; do sleep 2; done
-```
-
-Save the SQL as `provision.sql` on the Postgres host.
-
-```sql
-\getenv pass APP_PASSWORD
-SELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'app', :'pass')
-WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'app') \gexec
-SELECT format('CREATE DATABASE %I OWNER %I', :'app', :'app')
-WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = :'app') \gexec
+sudo timeout 120s bash -c '
+  until docker compose exec -T postgres pg_isready -h 127.0.0.1 -U postgres; do
+    sleep 2
+  done
+'
 ```
 
 ```bash
-dc cp provision.sql postgres:/tmp/provision.sql
 for app in metastore ranger airflow; do
   password_var="DB_PASSWORD_${app}"
   printf '%s\n' "${!password_var:?missing database password}" |
     dc exec -T postgres sh -ec '
       IFS= read -r APP_PASSWORD
       export APP_PASSWORD
-      exec psql -X -v ON_ERROR_STOP=1 -U postgres -v app="$1" -f /tmp/provision.sql
+      exec psql -X -v ON_ERROR_STOP=1 -U postgres -v app="$1" -f /opt/provision.sql
     ' sh "$app"
 done
 ```
 
 ### Kafka
 
-Use the Apache Kafka image with its KRaft entry point. Generate the cluster ID once with `docker run --rm --entrypoint /opt/kafka/bin/kafka-storage.sh "$KAFKA_IMAGE" random-uuid` and persist it in the role's environment.
-
-```yaml
-services:
-  kafka:
-    image: ${KAFKA_IMAGE:?required}
-    restart: unless-stopped
-    ports: ["9092:9092"]
-    environment:
-      CLUSTER_ID: ${KAFKA_CLUSTER_ID:?required}
-      KAFKA_NODE_ID: 1
-      KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
-      KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093
-      KAFKA_ADVERTISED_LISTENERS: INTERNAL://dp-kafka:9092
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
-      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
-      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
-      KAFKA_LOG_DIRS: /var/lib/kafka/data
-    volumes: ["broker:/var/lib/kafka/data"]
-volumes:
-  broker: {}
-```
+Copy the [Kafka role files](deploy/compose/kafka/) to the host. Generate the KRaft cluster ID once with `docker run --rm --entrypoint /opt/kafka/bin/kafka-storage.sh "$KAFKA_IMAGE" random-uuid`. Persist `KAFKA_CLUSTER_ID` and `KAFKA_IMAGE` in `.env`. Set `KAFKA_HOSTNAME` to the zonal DNS name if clients require it, and use the same hostname in NiFi.
 
 **Kafka host.** Create the installation topic. A producer on the NiFi VM will exercise the advertised listener.
 
 ```bash
 dc up -d
+sudo timeout 120s bash -c '
+  until docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh \
+    --bootstrap-server localhost:9092 --list; do
+    sleep 2
+  done
+'
 dc exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 \
   --create --if-not-exists --topic install-smoke --partitions 1 --replication-factor 1
 ```
@@ -594,7 +559,7 @@ volumes:
   database: {}
 ```
 
-**NiFi host.** `dc up -d nifi`. From an authorized SSH client with the jump configuration from step 4, forward the UI. Sign in, add a stopped `GenerateFlowFile → PublishKafka` flow, set its broker to `dp-kafka:9092` and topic to `install-smoke`, then run the generator once. For NiFi releases using Kafka controller services, configure the broker on the controller service and enable it first.
+**NiFi host.** `dc up -d nifi`. From an authorized SSH client with the jump configuration from step 4, forward the UI. Sign in, add a stopped `GenerateFlowFile → PublishKafka` flow, set its broker to `dp-kafka:9092` (or the configured Kafka hostname and port), set its topic to `install-smoke`, then run the generator once. For NiFi releases using Kafka controller services, configure the broker on the controller service and enable it first.
 
 ```bash
 ssh -N -L 8443:localhost:8443 "$(jq -r .nifi "$RUNNER_TEMP/ips.json")"
@@ -647,7 +612,7 @@ volumes:
   atlas-home: {}
 ```
 
-Set `atlas.kafka.bootstrap.servers=dp-kafka:9092` and `atlas.notification.embedded=false` in `conf/atlas-application.properties`. Keep the remaining packaged settings. For a single Kafka broker, create the required notification topics with replication factor one. On the **Kafka host**:
+Set `atlas.kafka.bootstrap.servers=dp-kafka:9092` (or the configured Kafka hostname and port) and `atlas.notification.embedded=false` in `conf/atlas-application.properties`. Keep the remaining packaged settings. For a single Kafka broker, create the required notification topics with replication factor one. On the **Kafka host**:
 
 ```bash
 for topic in ATLAS_HOOK ATLAS_ENTITIES; do
