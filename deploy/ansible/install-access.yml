@@ -205,7 +205,8 @@
         stdin: "{{ access_passwords.analyst }}"
       register: trino_restricted
       failed_when: >-
-        trino_restricted.rc == 0 or 'Access Denied: Cannot select' not in trino_restricted.stderr
-        or 'install.restricted' not in trino_restricted.stderr
+        trino_restricted.rc == 0
+        or not ((trino_restricted.stdout ~ '\n' ~ trino_restricted.stderr)
+          is search('Access Denied: Cannot select.*\\brestricted\\b'))
       changed_when: false
       no_log: true

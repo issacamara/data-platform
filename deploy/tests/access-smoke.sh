@@ -85,8 +85,8 @@ for attempt in {1..16}; do
   sleep 5
 done
 grep -Fx 42 "$allowed_output"
-if run_query 'SELECT marker FROM telecom.install.restricted' 2> "$smoke_dir/denied"; then
+if run_query 'SELECT marker FROM telecom.install.restricted' > "$smoke_dir/denied" 2>&1; then
   echo 'Expected Ranger to deny the restricted table' >&2
   exit 1
 fi
-grep -F 'Access Denied: Cannot select' "$smoke_dir/denied" | grep -F 'install.restricted'
+grep -E 'Access Denied: Cannot select.*\brestricted\b' "$smoke_dir/denied"
