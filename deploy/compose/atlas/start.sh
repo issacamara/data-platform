@@ -11,6 +11,8 @@ set_prop() {
 }
 set_prop atlas.notification.embedded false
 set_prop atlas.notification.create.topics false
+# Default bind is localhost, which the published port cannot reach.
+set_prop atlas.server.bind.address 0.0.0.0
 set_prop atlas.kafka.bootstrap.servers "$ATLAS_KAFKA_BOOTSTRAP"
 
 python3 bin/atlas_start.py
