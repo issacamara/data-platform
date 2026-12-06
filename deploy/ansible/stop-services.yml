@@ -1,0 +1,22 @@
+---
+- name: Stop Compose services on the demo host
+  hosts: platform
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Wait for SSH
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+
+    - name: Check whether a service was installed
+      ansible.builtin.stat:
+        path: /opt/platform/compose.yaml
+      register: compose_file
+
+    - name: Stop containers and retain their volumes
+      when: compose_file.stat.exists
+      ansible.builtin.command:
+        cmd: "docker compose stop --timeout {{ 120 if inventory_hostname == 'atlas' else 90 }}"
+        chdir: /opt/platform
+      register: compose_stop
+      changed_when: compose_stop.stderr is search('Stopped')

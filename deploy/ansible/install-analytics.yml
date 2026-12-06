@@ -178,6 +178,7 @@
       changed_when: spark_up.stderr is search('Created|Recreated|Started')
 
     - name: Create and check the Iceberg marker tables
+      when: lookup('ansible.builtin.env', 'LIFECYCLE_ACTION') != 'start'
       ansible.builtin.command:
         cmd: >-
           {{ spark_sql }} -e
@@ -190,6 +191,7 @@
       failed_when: initial_markers.rc != 0 or '42:7' not in initial_markers.stdout_lines
 
     - name: Restart Spark before the verification session
+      when: lookup('ansible.builtin.env', 'LIFECYCLE_ACTION') != 'start'
       ansible.builtin.command:
         cmd: docker compose restart --timeout 15 spark
         chdir: /opt/platform

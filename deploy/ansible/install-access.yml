@@ -109,6 +109,7 @@
           {{ ranger_startup.stdout | default('') }}
 
     - name: Register Trino and install the analyst policies
+      when: lookup('ansible.builtin.env', 'LIFECYCLE_ACTION') != 'start'
       ansible.builtin.command:
         argv:
           - python3
@@ -125,6 +126,7 @@
       no_log: true
 
     - name: Require analyst policy registration to succeed
+      when: lookup('ansible.builtin.env', 'LIFECYCLE_ACTION') != 'start'
       ansible.builtin.assert:
         that: ranger_policy_seed.rc | default(-1) == 0
         fail_msg: >-
