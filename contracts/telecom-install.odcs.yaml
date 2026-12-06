@@ -1,0 +1,17 @@
+apiVersion: v3.0.2
+kind: DataContract
+id: 7d0c2f64-3a51-4c0b-9a55-6f4f1f3a9b21
+name: telecom install smoke
+version: 1.0.0
+status: active
+domain: telecom
+description:
+  purpose: Example contract that proves the ODCS validation gate accepts a valid document.
+schema:
+  - name: allowed
+    physicalType: table
+    properties:
+      - name: marker
+        logicalType: integer
+        physicalType: integer
+        required: true

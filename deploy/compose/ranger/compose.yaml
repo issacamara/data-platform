@@ -1,0 +1,12 @@
+services:
+  ranger:
+    image: ${RANGER_IMAGE:?build the Ranger Admin image}
+    pull_policy: never
+    restart: on-failure:3
+    init: true
+    entrypoint: ["/bin/bash", "/config/start.sh"]
+    ports: ["6080:6080"]
+    volumes:
+      - ./report-setup.py:/config/report-setup.py:ro
+      - ./start.sh:/config/start.sh:ro
+      - ./install-overrides.properties:/config/install-overrides.properties:ro

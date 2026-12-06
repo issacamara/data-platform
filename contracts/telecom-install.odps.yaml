@@ -1,0 +1,11 @@
+apiVersion: v1.1.0
+kind: DataProduct
+id: telecom-install
+name: telecom install smoke
+version: 1.0.0
+status: active
+domain: telecom
+outputPorts:
+  - name: allowed
+    version: 1.0.0
+    contractId: 7d0c2f64-3a51-4c0b-9a55-6f4f1f3a9b21

@@ -1,0 +1,63 @@
+# Based on apache/ozone-docker at 692de104d843bdd5a6ef4375979d2262932c6eea.
+x-daemon: &daemon
+  image: ${OZONE_IMAGE:?select an Apache Ozone image digest}
+  restart: unless-stopped
+
+x-ozone-config: &ozone-config
+  OZONE-SITE.XML_hdds.datanode.dir: /data/hdds
+  OZONE-SITE.XML_ozone.metadata.dirs: /data/metadata
+  OZONE-SITE.XML_ozone.om.address: om
+  OZONE-SITE.XML_ozone.om.http-address: om:9874
+  OZONE-SITE.XML_ozone.replication: "1"
+  OZONE-SITE.XML_ozone.server.default.replication: "1"
+  OZONE-SITE.XML_ozone.scm.block.client.address: scm
+  OZONE-SITE.XML_ozone.scm.client.address: scm
+  OZONE-SITE.XML_ozone.scm.datanode.id.dir: /data/metadata
+  OZONE-SITE.XML_ozone.scm.names: scm
+  OZONE-SITE.XML_ozone.scm.pipeline.creation.interval: 30s
+  OZONE-SITE.XML_ozone.security.enabled: "false"
+  OZONE_HEAPSIZE_MAX: 768m
+
+services:
+  scm:
+    <<: *daemon
+    hostname: scm
+    command: [ozone, scm]
+    environment:
+      <<: *ozone-config
+      ENSURE_SCM_INITIALIZED: /data/metadata/scm/current/VERSION
+      OZONE-SITE.XML_hdds.scm.safemode.min.datanode: "1"
+    volumes: [scm-data:/data]
+
+  om:
+    <<: *daemon
+    hostname: om
+    command: [ozone, om]
+    environment:
+      <<: *ozone-config
+      ENSURE_OM_INITIALIZED: /data/metadata/om/current/VERSION
+      WAITFOR: scm:9876
+    volumes: [om-data:/data]
+
+  datanode:
+    <<: *daemon
+    hostname: datanode
+    command: [ozone, datanode]
+    environment:
+      <<: *ozone-config
+      WAITFOR: scm:9876
+    volumes: [datanode-data:/data]
+
+  s3g:
+    <<: *daemon
+    hostname: s3g
+    command: [ozone, s3g]
+    environment:
+      <<: *ozone-config
+      WAITFOR: om:9862
+    ports: ["9878:9878"]
+
+volumes:
+  scm-data: {}
+  om-data: {}
+  datanode-data: {}

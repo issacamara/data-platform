@@ -1,0 +1,14 @@
+services:
+  spark:
+    image: ${SPARK_IMAGE:?build the Spark Iceberg image}
+    pull_policy: never
+    restart: unless-stopped
+    command: [sleep, infinity]
+    environment:
+      AWS_ACCESS_KEY_ID: hadoop
+      AWS_SECRET_ACCESS_KEY: ozone-smoke
+      AWS_REGION: us-east-1
+      AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
+      AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
+    volumes:
+      - ./spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro

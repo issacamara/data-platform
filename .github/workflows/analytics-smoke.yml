@@ -1,0 +1,28 @@
+name: Hive and Spark integration smoke test
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/analytics-smoke.yml
+      - deploy/ansible/install-analytics.yml
+      - deploy/ansible/install-core.yml
+      - deploy/ansible/install-ozone.yml
+      - deploy/compose/hive/**
+      - deploy/compose/ozone/**
+      - deploy/compose/postgres/**
+      - deploy/compose/spark/**
+      - deploy/tests/analytics-smoke.sh
+      - images/hive/**
+      - images/spark/**
+
+permissions:
+  contents: read
+
+jobs:
+  analytics-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify Hive, Spark, and Iceberg against Ozone
+        run: bash deploy/tests/analytics-smoke.sh
