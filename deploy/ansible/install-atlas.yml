@@ -1,0 +1,218 @@
+---
+- name: Create the Atlas notification topics
+  hosts: kafka
+  gather_facts: false
+  become: true
+  vars:
+    kafka_admin_config: |
+      request.timeout.ms=5000
+      default.api.timeout.ms=12000
+  tasks:
+    - name: Create each Atlas topic with one replica
+      ansible.builtin.command: >-
+        timeout --kill-after=5s 25s docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh
+        --bootstrap-server localhost:9092 --command-config /dev/stdin
+        --create --if-not-exists --topic {{ item }} --partitions 1 --replication-factor 1
+      args:
+        chdir: /opt/platform
+        stdin: "{{ kafka_admin_config }}"
+      loop: [ATLAS_HOOK, ATLAS_ENTITIES]
+      register: atlas_topic
+      until: atlas_topic.rc == 0
+      retries: 5
+      delay: 4
+      changed_when: "'Created topic' in atlas_topic.stdout"
+
+- name: Build and start Atlas
+  hosts: atlas
+  gather_facts: false
+  become: true
+  vars:
+    dockerfile: ../../images/atlas/Dockerfile
+    image_tag: "data-platform/atlas:{{ lookup('ansible.builtin.file', dockerfile) | hash('sha256') }}"
+    atlas_secrets: "{{ lookup('ansible.builtin.env', 'DEMO_ATLAS_SECRETS') | from_json }}"
+    kafka_hostname: "dp-kafka.{{ lookup('ansible.builtin.env', 'TF_VAR_zone') }}.c.{{ lookup('ansible.builtin.env', 'TF_VAR_project') }}.internal"
+    api: http://127.0.0.1:21000/api/atlas
+    dataset_url: "http://127.0.0.1:21000/api/atlas/v2/entity/uniqueAttribute/type/DataSet?attr:qualifiedName=install-smoke%40demo"
+  tasks:
+    - name: Validate the Atlas admin password
+      ansible.builtin.assert:
+        that: atlas_secrets.admin_password is match('^[A-Za-z0-9_-]{12,}$')
+      no_log: true
+
+    - name: Protect service files on the host
+      ansible.builtin.file:
+        path: /opt/platform
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Check for a previously built Atlas image
+      ansible.builtin.command: "docker image inspect {{ image_tag }}"
+      register: atlas_image
+      changed_when: false
+      failed_when: atlas_image.rc not in [0, 1]
+
+    - name: Build Atlas from the verified Apache source
+      when: atlas_image.rc != 0
+      block:
+        - name: Install Docker Buildx
+          ansible.builtin.apt:
+            name: docker-buildx
+            update_cache: true
+            cache_valid_time: 3600
+
+        - name: Build the Atlas image
+          ansible.builtin.command:
+            cmd: "timeout --kill-after=10s 40m docker buildx build --load --progress=plain --tag {{ image_tag }} -"
+            stdin: "{{ lookup('ansible.builtin.file', dockerfile) }}"
+
+        - name: Free the Maven build cache
+          ansible.builtin.command: docker builder prune --all --force
+          changed_when: true
+
+    - name: Set the Atlas image and Kafka address
+      ansible.builtin.copy:
+        content: |
+          ATLAS_IMAGE={{ image_tag }}
+          ATLAS_KAFKA_BOOTSTRAP={{ kafka_hostname }}:9092
+        dest: /opt/platform/.env
+        mode: '0600'
+
+    - name: Copy Atlas service files
+      ansible.builtin.copy:
+        src: "../compose/atlas/{{ item }}"
+        dest: "/opt/platform/{{ item }}"
+        mode: '0644'
+      loop: [compose.yaml, start.sh]
+      register: atlas_service_files
+
+    - name: Install the Atlas admin login
+      ansible.builtin.copy:
+        content: "admin=ADMIN::{{ (atlas_secrets.admin_password ~ '{admin}') | hash('sha256') }}\n"
+        dest: /opt/platform/users-credentials.properties
+        mode: '0644'
+      register: atlas_users
+      no_log: true
+
+    - name: Start Atlas
+      ansible.builtin.command:
+        cmd: "docker compose up -d {{ '--force-recreate' if atlas_users.changed or (atlas_service_files.results | selectattr('changed') | list | length > 0) else '' }} atlas"
+        chdir: /opt/platform
+      register: atlas_up
+      changed_when: atlas_up.stderr is search('Created|Recreated|Started')
+
+    - name: Check Atlas and recover after a restart
+      block:
+        - name: Wait for Atlas to report ACTIVE
+          ansible.builtin.uri:
+            url: "{{ api }}/admin/status"
+            url_username: admin
+            url_password: "{{ atlas_secrets.admin_password }}"
+            force_basic_auth: true
+            use_proxy: false
+            timeout: 10
+          register: atlas_status
+          until: atlas_status.json.Status | default('') == 'ACTIVE'
+          retries: 90
+          delay: 10
+          changed_when: false
+          no_log: true
+
+        - name: Create the install dataset
+          ansible.builtin.uri:
+            url: "{{ api }}/v2/entity"
+            method: POST
+            url_username: admin
+            url_password: "{{ atlas_secrets.admin_password }}"
+            force_basic_auth: true
+            use_proxy: false
+            body_format: json
+            headers:
+              X-XSRF-HEADER: install
+            body:
+              entity:
+                typeName: DataSet
+                attributes:
+                  qualifiedName: install-smoke@demo
+                  name: install-smoke
+            timeout: 30
+          changed_when: false
+          no_log: true
+
+        - name: Read the dataset before the restart
+          ansible.builtin.uri:
+            url: "{{ dataset_url }}"
+            url_username: admin
+            url_password: "{{ atlas_secrets.admin_password }}"
+            force_basic_auth: true
+            use_proxy: false
+            timeout: 30
+          register: dataset_before
+          changed_when: false
+          no_log: true
+
+        - name: Stop Atlas cleanly
+          ansible.builtin.command: docker compose stop --timeout 120 atlas
+          args:
+            chdir: /opt/platform
+          changed_when: true
+
+        - name: Start Atlas again
+          ansible.builtin.command: docker compose up -d atlas
+          args:
+            chdir: /opt/platform
+          changed_when: true
+
+        - name: Wait for Atlas to report ACTIVE after the restart
+          ansible.builtin.uri:
+            url: "{{ api }}/admin/status"
+            url_username: admin
+            url_password: "{{ atlas_secrets.admin_password }}"
+            force_basic_auth: true
+            use_proxy: false
+            timeout: 10
+          register: atlas_status_again
+          until: atlas_status_again.json.Status | default('') == 'ACTIVE'
+          retries: 90
+          delay: 10
+          changed_when: false
+          no_log: true
+
+        - name: Read the dataset after the restart
+          ansible.builtin.uri:
+            url: "{{ dataset_url }}"
+            url_username: admin
+            url_password: "{{ atlas_secrets.admin_password }}"
+            force_basic_auth: true
+            use_proxy: false
+            timeout: 30
+          register: dataset_after
+          changed_when: false
+          no_log: true
+
+        - name: Require the same dataset after the restart
+          ansible.builtin.assert:
+            that:
+              - dataset_before.json.entity.guid is defined
+              - dataset_after.json.entity.guid == dataset_before.json.entity.guid
+              - dataset_after.json.entity.attributes.name == 'install-smoke'
+      rescue:
+        - name: Collect Atlas startup evidence
+          ansible.builtin.shell: |
+            docker compose ps -a --format '{{ "{{.Service}} {{.State}} {{.Status}}" }}'
+            timeout --kill-after=5s 15s docker compose logs --no-color --tail 40 atlas 2>&1 | cut -c1-200
+            timeout --kill-after=5s 20s docker compose exec -T atlas bash -c \
+              'grep -hE "ERROR|Exception|FATAL" logs/application.log logs/*.out 2>/dev/null | tail -n 15 | cut -c1-240'
+          args:
+            chdir: /opt/platform
+          register: atlas_evidence
+          changed_when: false
+          failed_when: false
+
+        - name: Report the Atlas failure
+          ansible.builtin.fail:
+            msg: |
+              {{ ansible_failed_task.name }} failed.
+              {{ atlas_evidence.stdout | default('') }}

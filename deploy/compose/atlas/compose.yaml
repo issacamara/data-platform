@@ -1,0 +1,17 @@
+services:
+  atlas:
+    image: ${ATLAS_IMAGE:?build the Atlas image}
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 120s
+    entrypoint: ["/bin/bash", "/config/start.sh"]
+    environment:
+      ATLAS_KAFKA_BOOTSTRAP: ${ATLAS_KAFKA_BOOTSTRAP:?required}
+    ports: ["127.0.0.1:21000:21000"]
+    volumes:
+      - atlas-home:/opt/atlas
+      - ./start.sh:/config/start.sh:ro
+      - ./users-credentials.properties:/opt/atlas/conf/users-credentials.properties:ro
+volumes:
+  atlas-home: {}

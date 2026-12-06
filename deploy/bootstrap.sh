@@ -15,6 +15,9 @@ fi
 if [[ ${INSTALL_NIFI:-false} == true ]]; then
   : "${DEMO_NIFI_SECRETS:?}"
 fi
+if [[ ${INSTALL_ATLAS:-false} == true ]]; then
+  : "${DEMO_ATLAS_SECRETS:?}"
+fi
 umask 077
 ssh_dir=$(mktemp -d "$RUNNER_TEMP/demo-ssh.XXXXXX")
 printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
@@ -81,4 +84,7 @@ if [[ ${INSTALL_ACCESS:-false} == true ]]; then
 fi
 if [[ ${INSTALL_NIFI:-false} == true ]]; then
   timeout --kill-after=15s 15m ansible-playbook deploy/ansible/install-nifi.yml
+fi
+if [[ ${INSTALL_ATLAS:-false} == true ]]; then
+  timeout --kill-after=15s 75m ansible-playbook deploy/ansible/install-atlas.yml
 fi

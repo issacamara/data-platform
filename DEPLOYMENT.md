@@ -320,62 +320,17 @@ The [NiFi playbook](deploy/ansible/install-nifi.yml) pins NiFi 2.13.0 and deploy
 
 ### Atlas
 
-Build the Apache Atlas 2.4.0 distribution with its embedded HBase and Solr profiles using the release-supported Maven and JDK. Package that distribution in a Linux image with the matching JRE, Bash, Python 3, `ps`, `hostname` and `tar`. The embedded services run on the Atlas VM. [Apache Atlas release source](https://github.com/apache/atlas/tree/release-2.4.0)
+After Kafka passes its checks, dispatch the Atlas install through the `demo` approval gate. The first run builds Atlas from source on the Atlas VM and can take about 40 minutes.
 
 ```bash
-git clone --depth 1 --branch release-2.4.0 https://github.com/apache/atlas.git "$RUNNER_TEMP/atlas"
-(cd "$RUNNER_TEMP/atlas" && mvn -Pdist,embedded-hbase-solr -DskipTests clean package)
-mkdir -p images/atlas
-cp "$RUNNER_TEMP/atlas/distro/target/apache-atlas-2.4.0-server.tar.gz" images/atlas/
+gh workflow run bootstrap-demo.yml --ref main -f install_atlas=true
 ```
 
-Example runtime Dockerfile. Atlas initializes the embedded stores using the packaged configuration. Mount persistent volumes at the configured HBase root, ZooKeeper data, Solr data and Atlas data paths. Inspect the built release configs to identify paths relative to the distribution before choosing volume targets.
+The `demo` environment needs a `DEMO_ATLAS_SECRETS` JSON secret with an `admin_password` key of 12 or more characters from `A-Za-z0-9_-`.
 
-```dockerfile
-FROM eclipse-temurin:8-jdk-jammy
-RUN apt-get update && apt-get install -y --no-install-recommends python3 procps hostname lsof curl \
-    && rm -rf /var/lib/apt/lists/*
-WORKDIR /opt/atlas
-COPY apache-atlas-2.4.0-server.tar.gz /tmp/atlas.tgz
-RUN tar -xzf /tmp/atlas.tgz --strip-components=1 && rm /tmp/atlas.tgz
-ENV MANAGE_LOCAL_HBASE=true MANAGE_LOCAL_SOLR=true
-CMD ["bash","-ec","python3 bin/atlas_start.py && exec tail --pid=$(cat logs/atlas.pid) -f /dev/null"]
-```
+The [Atlas playbook](deploy/ansible/install-atlas.yml) creates the `ATLAS_HOOK` and `ATLAS_ENTITIES` topics on Kafka. It then builds the [Atlas 2.4.0 image](images/atlas/Dockerfile) from the checksum-verified Apache source with the embedded HBase and Solr profile, using digest-pinned Maven and Temurin images. The [Atlas Compose role](deploy/compose/atlas/compose.yaml) persists the installed distribution in a volume, points notifications at `dp-kafka:9092` with embedded Kafka off, and binds the API to loopback. The admin login is installed as a salted SHA-256 hash.
 
-A simple demo layout persists the full installed distribution as a Docker volume. On first creation Docker copies the installed distribution into that volume. Keep embedded data directories under it and use the same image digest on restart. Mount the edited release configuration file over the copy.
-
-```yaml
-services:
-  atlas:
-    image: ${ATLAS_IMAGE:?required}
-    restart: unless-stopped
-    ports: ["127.0.0.1:21000:21000"]
-    volumes:
-      - atlas-home:/opt/atlas
-      - ./atlas-application.properties:/opt/atlas/conf/atlas-application.properties:ro
-volumes:
-  atlas-home: {}
-```
-
-Set `atlas.kafka.bootstrap.servers=dp-kafka:9092` (or the configured Kafka hostname and port) and `atlas.notification.embedded=false` in `conf/atlas-application.properties`. Keep the remaining packaged settings. For a single Kafka broker, create the required notification topics with replication factor one. On the **Kafka host**:
-
-```bash
-for topic in ATLAS_HOOK ATLAS_ENTITIES; do
-  dc exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 \
-    --create --if-not-exists --topic "$topic" --partitions 1 --replication-factor 1
-done
-```
-
-**Atlas host.** Bind the API port to loopback for administration through SSH. On first installation, create a dataset using an authenticated Atlas REST call, retain its GUID, and read it again after a stop/start.
-
-```bash
-dc up -d atlas
-api=http://localhost:21000/api/atlas/v2
-guid=$(curl -fsS -u "$ATLAS_USER:$ATLAS_PASSWORD" -H 'Content-Type: application/json' \
-  -d '{"entity":{"guid":"-1","typeName":"DataSet","attributes":{"qualifiedName":"install-smoke@demo","name":"install-smoke"}}}' \
-  "$api/entity" | jq -er '.guidAssignments["-1"] // empty' )
-curl -fsS -u "$ATLAS_USER:$ATLAS_PASSWORD" "$api/entity/guid/$guid"
-```
+The smoke check waits for the status `ACTIVE`, creates the `install-smoke@demo` dataset through the REST API, stops and starts Atlas, then requires the same GUID and name afterwards.
 
 ### Airflow and ODCS validation
 
