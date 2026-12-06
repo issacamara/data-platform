@@ -15,7 +15,11 @@ set_prop atlas.kafka.bootstrap.servers "$ATLAS_KAFKA_BOOTSTRAP"
 
 python3 bin/atlas_start.py
 pid=$(cat logs/atlas.pid)
-kill -0 "$pid"
+if ! kill -0 "$pid" 2>/dev/null; then
+  echo "Atlas server exited right after start; recent log lines:" >&2
+  tail -n 60 logs/application.log logs/*.out 2>&1 | cut -c1-240 >&2
+  exit 1
+fi
 # Stop Atlas, HBase and Solr cleanly so data in the volume survives.
 trap 'python3 bin/atlas_stop.py; exit 0' TERM INT
 tail --pid="$pid" -f /dev/null &

@@ -2,7 +2,7 @@ services:
   atlas:
     image: ${ATLAS_IMAGE:?build the Atlas image}
     pull_policy: never
-    restart: unless-stopped
+    restart: on-failure:3
     init: true
     stop_grace_period: 120s
     entrypoint: ["/bin/bash", "/config/start.sh"]
