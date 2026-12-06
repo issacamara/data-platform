@@ -340,15 +340,18 @@ Every app uses the same demo password. The playbooks set it directly and overrid
 
 Hive, Ozone and Kafka have no web login.
 
-Other credentials still come from the GitHub `demo` environment. GitHub hides their values, so read them from wherever you saved them:
+The `demo` environment secrets hold the same password (set 2026-12-06), so these also work:
 
-| Credential | Secret and key |
-|---|---|
-| Postgres roles `admin`, `metastore`, `ranger`, `airflow` | `DEMO_DATABASE_PASSWORDS`, key of the same name |
-| Ranger service users `keyadmin`, `tagsync`, `usersync` | `DEMO_ACCESS_PASSWORDS`, keys `ranger_keyadmin`, `ranger_tagsync`, `ranger_usersync` |
-| Trino internal shared secret | `DEMO_ACCESS_PASSWORDS`, key `trino_shared_secret` |
-| NiFi sensitive properties key | `DEMO_NIFI_SECRETS`, key `sensitive_props_key` |
-| Kafka cluster ID | `KAFKA_CLUSTER_ID` variable |
+| Credential | Value | Secret and key |
+|---|---|---|
+| Postgres roles `admin`, `metastore`, `ranger`, `airflow` | `Admin1234567` | `DEMO_DATABASE_PASSWORDS`, key of the same name |
+| Ranger service users `keyadmin`, `tagsync`, `usersync` | `Admin1234567` | `DEMO_ACCESS_PASSWORDS`, keys `ranger_keyadmin`, `ranger_tagsync`, `ranger_usersync` |
+| Trino internal shared secret | `Admin1234567` | `DEMO_ACCESS_PASSWORDS`, key `trino_shared_secret` |
+| NiFi sensitive properties key | `Admin1234567` | `DEMO_NIFI_SECRETS`, key `sensitive_props_key` |
+| Atlas admin password (unused by the playbook) | `Admin1234567` | `DEMO_ATLAS_SECRETS`, key `admin_password` |
+| Kafka cluster ID | `iisJEEoyy1McCdrEYQzvJQ` | `KAFKA_CLUSTER_ID` variable |
+
+Changing these secrets does not change a running platform. Postgres roles, Ranger's database and NiFi keep the values they were first created with, so run `destroy` then `deploy` for a clean start.
 
 The [Atlas playbook](deploy/ansible/install-atlas.yml) creates the `ATLAS_HOOK` and `ATLAS_ENTITIES` topics on Kafka. It then builds the [Atlas 2.4.0 image](images/atlas/Dockerfile) from the checksum-verified Apache source with the embedded HBase and Solr profile, using digest-pinned Maven and Temurin images. The [Atlas Compose role](deploy/compose/atlas/compose.yaml) persists the installed distribution in a volume, points notifications at `dp-kafka:9092` with embedded Kafka off, and binds the API to loopback. The admin login is installed as a salted SHA-256 hash.
 
