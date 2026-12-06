@@ -400,3 +400,5 @@ A successful `start` verifies Spark and Trino can read marker `42`, Ranger expli
 ## Opening the apps from Cloud Shell
 
 The VMs have no public access. In Cloud Shell, clone this repo once and add `bash ~/data-platform/deploy/cloudshell/tunnels.sh` to `~/.bashrc`. Every new Cloud Shell then opens an IAP tunnel to each service. The script prints the Web Preview ports for each UI. Your account needs `roles/iap.tunnelResourceAccessor` and `roles/compute.viewer`.
+
+To create the destroy identity from code, apply [infra/gcp/bootstrap](infra/gcp/bootstrap/main.tf) once with owner credentials, passing `project`, `state_bucket` and `workload_identity_member`. Then set `GCP_DESTROY_SERVICE_ACCOUNT` to its `destroy_service_account` output.
