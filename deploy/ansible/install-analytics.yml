@@ -170,6 +170,13 @@
         dest: /opt/platform/spark-defaults.conf
         mode: '0644'
 
+    - name: Copy the PySpark jobs
+      ansible.builtin.copy:
+        src: ../compose/spark/jobs/
+        dest: /opt/platform/jobs/
+        mode: '0644'
+        directory_mode: '0755'
+
     - name: Start Spark
       ansible.builtin.command:
         cmd: docker compose up -d spark
@@ -203,3 +210,13 @@
       register: persisted_markers
       changed_when: false
       failed_when: persisted_markers.rc != 0 or '42:7' not in persisted_markers.stdout_lines
+
+    - name: Verify both Iceberg markers from a PySpark job
+      ansible.builtin.command:
+        cmd: >-
+          timeout --kill-after=10s 150s docker compose exec -T --interactive=false spark
+          /opt/spark/bin/spark-submit /opt/spark/jobs/smoke_iceberg.py
+        chdir: /opt/platform
+      register: pyspark_markers
+      changed_when: false
+      failed_when: pyspark_markers.rc != 0 or 'markers=42:7' not in pyspark_markers.stdout_lines

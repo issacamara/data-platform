@@ -58,15 +58,36 @@
         content: |
           #!/bin/sh
           # stdin must not stay attached to the SSH channel, or compose waits for it to close.
-          cd /opt/platform && exec timeout 90s docker compose exec -T spark /opt/spark/bin/spark-submit --version </dev/null
+          cd /opt/platform
+          case "$1" in
+            version) exec timeout 90s docker compose exec -T spark /opt/spark/bin/spark-submit --version </dev/null ;;
+            smoke_iceberg) exec timeout 150s docker compose exec -T spark /opt/spark/bin/spark-submit /opt/spark/jobs/smoke_iceberg.py </dev/null ;;
+            *) echo "unknown job" >&2; exit 2 ;;
+          esac
         dest: /usr/local/sbin/airflow-spark-check
         owner: root
         group: root
         mode: '0755'
 
-    - name: Let the task user run only that wrapper as root
+    - name: Map the SSH command to one allow-listed job name
       ansible.builtin.copy:
-        content: "airflow-task ALL=(root) NOPASSWD: /usr/local/sbin/airflow-spark-check\n"
+        content: |
+          #!/bin/sh
+          # The client text is only matched against fixed names, never passed to a shell.
+          case "$SSH_ORIGINAL_COMMAND" in
+            spark-version) exec sudo -n /usr/local/sbin/airflow-spark-check version ;;
+            smoke_iceberg) exec sudo -n /usr/local/sbin/airflow-spark-check smoke_iceberg ;;
+            *) echo "command not allowed" >&2; exit 2 ;;
+          esac
+        dest: /usr/local/bin/airflow-spark-dispatch
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Let the task user run only those two wrapper jobs as root
+      ansible.builtin.copy:
+        content: |
+          airflow-task ALL=(root) NOPASSWD: /usr/local/sbin/airflow-spark-check version, /usr/local/sbin/airflow-spark-check smoke_iceberg
         dest: /etc/sudoers.d/airflow-task
         owner: root
         group: root
@@ -83,7 +104,7 @@
 
     - name: Authorize the Airflow key for the wrapper only
       ansible.builtin.copy:
-        content: 'restrict,command="sudo -n /usr/local/sbin/airflow-spark-check" {{ hostvars.airflow.task_pubkey }} airflow-task\n'
+        content: 'restrict,command="/usr/local/bin/airflow-spark-dispatch" {{ hostvars.airflow.task_pubkey }} airflow-task\n'
         dest: /home/airflow-task/.ssh/authorized_keys
         owner: airflow-task
         group: airflow-task
@@ -261,6 +282,11 @@
           ansible.builtin.assert:
             that: (airflow_dag.stdout ~ airflow_dag.stderr) is search('version [0-9]+\.[0-9]+')
             fail_msg: "The SSH task did not report a Spark version."
+
+        - name: Require the PySpark job markers in the task output
+          ansible.builtin.assert:
+            that: (airflow_dag.stdout ~ airflow_dag.stderr) is search('markers=42:7')
+            fail_msg: "The PySpark job did not report the Iceberg markers."
       rescue:
         - name: Collect Airflow evidence
           ansible.builtin.shell: |
