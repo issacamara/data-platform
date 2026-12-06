@@ -410,7 +410,7 @@ guid=$(curl -fsS -u "$ATLAS_USER:$ATLAS_PASSWORD" -H 'Content-Type: application/
 curl -fsS -u "$ATLAS_USER:$ATLAS_PASSWORD" "$api/entity/guid/$guid"
 ```
 
-### Airflow and ODCS validation
+### Airflow, ODCS and ODPS validation
 
 Start from the Apache Airflow 3 image with compatible PostgreSQL and SSH providers installed using the exact Airflow release constraints. Example Compose file. Have the runner distribute a protected `airflow.env` file shared by these containers. Percent-encode special characters in the PostgreSQL URL password.
 
@@ -455,23 +455,26 @@ dc exec -T scheduler airflow jobs check --job-type SchedulerJob --allow-multiple
 dc exec -T scheduler airflow providers list | grep -E 'ssh|postgres'
 ```
 
-**Runner.** ODCS is a specification. Fetch the pinned release's schema and install the validator in the CI environment. This check accepts an ODCS YAML contract path and reports JSON Schema violations. Use a known-valid example from the same ODCS release and a copy with its required `kind` field removed for the negative test.
+**Runner.** ODCS (data contract) and ODPS (data product) are specifications. Fetch each pinned release's schema and install the validator in the CI environment. This check accepts an ODCS contract path and an ODPS product path, and reports JSON Schema violations for each. Use a known-valid example from the same release and a copy with its required `kind` field removed for the negative test. An ODPS product refers to its contracts, so validate the contract files first.
 
 ```bash
 python3 -m venv "$RUNNER_TEMP/odcs"
 "$RUNNER_TEMP/odcs/bin/pip" install 'jsonschema==4.25.1' 'PyYAML==6.0.2'
 curl -fsSL https://raw.githubusercontent.com/bitol-io/open-data-contract-standard/v3.0.2/schema/odcs-json-schema-v3.0.2.json \
   -o contracts/odcs.schema.json
-"$RUNNER_TEMP/odcs/bin/python" - contracts/odcs.schema.json "$CONTRACT_PATH" <<'PY'
+curl -fsSL https://raw.githubusercontent.com/bitol-io/open-data-product-standard/v1.1.0/schema/odps-json-schema-v1.1.0.json \
+  -o contracts/odps.schema.json
+"$RUNNER_TEMP/odcs/bin/python" - contracts/odcs.schema.json "$CONTRACT_PATH" contracts/odps.schema.json "$PRODUCT_PATH" <<'PY'
 import json, sys, yaml
 from jsonschema.validators import validator_for
-schema = json.load(open(sys.argv[1]))
-cls = validator_for(schema)
-cls.check_schema(schema)
-v = cls(schema)
-contract = yaml.safe_load(open(sys.argv[2]))
-v.validate(contract)
-assert not v.is_valid({k: value for k, value in contract.items() if k != "kind"})
+for schema_path, doc_path in zip(sys.argv[1::2], sys.argv[2::2]):
+    schema = json.load(open(schema_path))
+    cls = validator_for(schema)
+    cls.check_schema(schema)
+    v = cls(schema)
+    doc = yaml.safe_load(open(doc_path))
+    v.validate(doc)
+    assert not v.is_valid({k: value for k, value in doc.items() if k != "kind"})
 PY
 ```
 

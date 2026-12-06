@@ -1,0 +1,47 @@
+name: Validate contracts
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - contracts/**
+      - .github/workflows/contracts.yml
+  push:
+    branches:
+      - main
+    paths:
+      - contracts/**
+      - .github/workflows/contracts.yml
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate ODCS contracts and ODPS products
+        run: |
+          python3 -m venv "$RUNNER_TEMP/v"
+          "$RUNNER_TEMP/v/bin/pip" install 'jsonschema==4.25.1' 'PyYAML==6.0.2'
+          base=https://raw.githubusercontent.com/bitol-io
+          curl -fsSL "$base/open-data-contract-standard/v3.0.2/schema/odcs-json-schema-v3.0.2.json" -o "$RUNNER_TEMP/odcs.json"
+          curl -fsSL "$base/open-data-product-standard/v1.1.0/schema/odps-json-schema-v1.1.0.json" -o "$RUNNER_TEMP/odps.json"
+          cat > "$RUNNER_TEMP/check.py" <<'PY'
+          import json, sys, yaml
+          from jsonschema.validators import validator_for
+          schema = json.load(open(sys.argv[1]))
+          cls = validator_for(schema)
+          cls.check_schema(schema)
+          v = cls(schema)
+          for path in sys.argv[2:]:
+              doc = yaml.safe_load(open(path))
+              v.validate(doc)
+              # Negative test: the validator must reject a document without its required kind.
+              assert not v.is_valid({k: x for k, x in doc.items() if k != "kind"}), path
+              print("ok", path)
+          PY
+          "$RUNNER_TEMP/v/bin/python" "$RUNNER_TEMP/check.py" "$RUNNER_TEMP/odcs.json" contracts/odcs/*.yaml
+          "$RUNNER_TEMP/v/bin/python" "$RUNNER_TEMP/check.py" "$RUNNER_TEMP/odps.json" contracts/odps/*.yaml
