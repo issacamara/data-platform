@@ -48,6 +48,8 @@ Host *
   IdentitiesOnly yes
   StrictHostKeyChecking accept-new
 EOF
+# A booting VM can answer SSH slowly; the 10s default fails whole runs.
+export ANSIBLE_TIMEOUT=60 ANSIBLE_SSH_RETRIES=3
 export ANSIBLE_SSH_ARGS="-F \"$ssh_dir/config\" -o ControlMaster=auto -o ControlPersist=60s"
 
 rule="dp-runner-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
