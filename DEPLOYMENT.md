@@ -371,3 +371,7 @@ gh workflow run platform.yml --ref main -f action=destroy
 Dispatch one operation per milestone and wait for it to succeed before dispatching the next. `deploy` applies Terraform, starts any stopped VMs, bootstraps Docker, and installs and verifies the services in dependency order. `stop` stops the Compose services in reverse order, then stops the VMs with Airflow last so it can serve as the SSH jump host. Persistent disks and networking remain billable while stopped.
 
 A successful `start` verifies Spark and Trino can read marker `42`, Ranger explicitly denies the restricted table, Kafka still contains the NiFi record recorded by deploy, and Atlas can look up its existing dataset. `destroy` permanently deletes the managed demo infrastructure and disk data. It removes leftover runner SSH rules before deleting the VPC and checks that Terraform state is empty. The state bucket is kept for future deployments.
+
+## Opening the apps from Cloud Shell
+
+The VMs have no public access. In Cloud Shell, clone this repo once and add `bash ~/data-platform/deploy/cloudshell/tunnels.sh` to `~/.bashrc`. Every new Cloud Shell then opens an IAP tunnel to each service. The script prints the Web Preview ports for each UI. Your account needs `roles/iap.tunnelResourceAccessor` and `roles/compute.viewer`.

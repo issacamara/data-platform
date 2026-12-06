@@ -8,7 +8,7 @@ services:
     entrypoint: ["/bin/bash", "/config/start.sh"]
     environment:
       ATLAS_KAFKA_BOOTSTRAP: ${ATLAS_KAFKA_BOOTSTRAP:?required}
-    ports: ["127.0.0.1:21000:21000"]
+    ports: ["21000:21000"]
     volumes:
       - atlas-home:/opt/atlas
       - ./start.sh:/config/start.sh:ro

@@ -59,6 +59,7 @@
           NIFI_IMAGE={{ nifi_image }}
           NIFI_PASSWORD={{ nifi_secrets.admin_password }}
           NIFI_KEY={{ nifi_secrets.sensitive_props_key }}
+          NIFI_PROXY_HOST=localhost:8443,127.0.0.1:8443,{{ ansible_host }}:8443,dp-nifi.{{ lookup('ansible.builtin.env', 'TF_VAR_zone') }}.c.{{ lookup('ansible.builtin.env', 'TF_VAR_project') }}.internal:8443
         dest: /opt/platform/.env
         mode: '0600'
       no_log: true
