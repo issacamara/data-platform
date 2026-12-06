@@ -228,10 +228,11 @@
 
         - name: Register the Spark SSH connection
           ansible.builtin.shell: |
-            docker compose exec -T scheduler airflow connections delete spark_ssh >/dev/null 2>&1 || true
-            docker compose exec -T scheduler airflow connections add spark_ssh --conn-json "$CONN"
+            timeout --kill-after=5s 120s docker compose exec -T scheduler airflow connections delete spark_ssh </dev/null >/dev/null 2>&1 || true
+            timeout --kill-after=5s 180s docker compose exec -T scheduler airflow connections add spark_ssh --conn-json "$CONN" </dev/null
           args:
             chdir: /opt/platform
+          register: airflow_conn
           environment:
             CONN: >-
               {{ {'conn_type': 'ssh', 'host': 'dp-spark.' ~ dns_suffix, 'login': 'airflow-task', 'port': 22,
@@ -264,7 +265,7 @@
           environment:
             OUT: "{{ airflow_dag.stdout | default('') }}"
             ERR: "{{ airflow_dag.stderr | default('') }}"
-            LOGIN: "{{ (airflow_db_login.stdout | default('')) ~ (airflow_db_login.stderr | default('')) ~ (airflow_db_login.msg | default('')) }}"
+            LOGIN: "{{ (airflow_db_login.stdout | default('')) ~ (airflow_db_login.stderr | default('')) ~ (airflow_db_login.msg | default('')) ~ (airflow_conn.stdout | default('')) ~ (airflow_conn.stderr | default('')) }}"
             MIGRATE: "{{ (airflow_migrate.stdout | default('')) ~ (airflow_migrate.stderr | default('')) }}"
           register: airflow_evidence
           changed_when: false
