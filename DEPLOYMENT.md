@@ -350,116 +350,28 @@ The [ODCS workflow](.github/workflows/odcs-validate.yml) runs on pull requests t
 
 ## 6. Deploy, stop, start and destroy
 
-Use one manual Actions workflow with four choices. This keeps the approval environment and concurrency lock common to every operation. Save the YAML in `.github/workflows/platform.yml` once the configuration and scripts described here have been materialized. Put the step 2 runner setup into the job, supply the environment inputs from step 2, and use your existing runner authentication step before invoking the operation. Fresh runners always need `terraform init`.
+Dispatch [Demo platform](.github/workflows/platform.yml) from `main` once it is on the default branch. Each operation requires owner approval in the `demo` environment and shares the concurrency group used by provisioning and bootstrap.
 
-```yaml
-name: Demo platform
-on:
-  workflow_dispatch:
-    inputs:
-      action:
-        type: choice
-        required: true
-        options: [deploy, stop, start, destroy]
-concurrency:
-  group: data-platform-demo
-  cancel-in-progress: false
-jobs:
-  platform:
-    runs-on: ubuntu-24.04
-    environment: demo
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: hashicorp/setup-terraform@v3
-        with:
-          terraform_wrapper: false
-      - uses: google-github-actions/auth@v3
-        with:
-          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
-      - uses: google-github-actions/setup-gcloud@v3
-      - name: Install deployment tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ansible-core openssh-client jq python3-yaml
-      - name: Run selected operation
-        env:
-          ACTION: ${{ inputs.action }}
-          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
-          TF_VAR_project: ${{ vars.GCP_PROJECT }}
-          TF_VAR_region: ${{ vars.GCP_REGION }}
-          TF_VAR_zone: ${{ vars.GCP_ZONE }}
-          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
-          TF_VAR_image: ${{ vars.GCE_IMAGE }}
-        run: bash deploy/lifecycle.sh "$ACTION"
-```
+| GitHub environment variable | Used for |
+| --- | --- |
+| `GCP_TERRAFORM_SERVICE_ACCOUNT` | Terraform plan and apply during deploy. Uses the [provisioner role](infra/gcp/iam/terraform-provisioner.yaml). |
+| `GCP_SERVICE_ACCOUNT` | Read and change the power state of the ten demo VMs. |
+| `GCP_BOOTSTRAP_SERVICE_ACCOUNT` | Read Terraform outputs, look up the jump host, and manage per-run SSH ingress. Uses the [bootstrap role](infra/gcp/iam/bootstrap-firewall.yaml). |
+| `GCP_DESTROY_SERVICE_ACCOUNT` | Clean up stale runner ingress in `dp-demo` and apply a Terraform destroy plan. Configure this separate identity with the [destroyer role](infra/gcp/iam/terraform-destroyer.yaml), read/write access to the state bucket, and the existing workload identity provider. |
 
-For `deploy/lifecycle.sh`, run step 2's input setup and initialize Terraform first. For **deploy**, apply step 3, open SSH, deploy the role files with step 4, and do step 5's database initialization before launching dependent services. For **start**, start the VMs before opening SSH. Start and stop containers in dependency order. For **destroy**, clean up any leftover temporary SSH rules belonging to this deployment before deleting its VPC. Keep the remote Terraform backend.
+Use the same project, zone, state bucket, SSH key and service secrets from steps 2–5. Run a successful `deploy` through this workflow before the first `start` so the Kafka deployment marker has been recorded.
 
 ```bash
-set -euo pipefail
-tf() { terraform -chdir=infra/gcp "$@"; }
-tf init -input=false -backend-config="bucket=$TF_STATE_BUCKET"
-roles=(postgres kafka ozone hive spark ranger trino nifi atlas airflow)
-vms=()
-for role in "${roles[@]}"; do vms+=("dp-$role"); done
-
-case "${1:?choose deploy, stop, start, or destroy}" in
-  deploy)
-    tf validate
-    tf plan -input=false -out=tfplan
-    tf apply -input=false tfplan
-    ;;
-  start)
-    gcloud compute instances start "${vms[@]}" --project="$TF_VAR_project" --zone="$TF_VAR_zone"
-    ;;
-  stop) ;;
-  destroy)
-    tf plan -destroy -input=false -out=destroy.tfplan
-    tf show -no-color destroy.tfplan
-    tf apply -input=false destroy.tfplan
-    exit 0
-    ;;
-  *) exit 2 ;;
-esac
-
-# Set up temporary runner SSH access and the inventory as in deploy/bootstrap.sh.
+gh workflow run platform.yml --ref main -f action=deploy
+gh workflow run platform.yml --ref main -f action=stop
+gh workflow run platform.yml --ref main -f action=start
+gh workflow run platform.yml --ref main -f action=destroy
 ```
 
-After inventory and SSH setup, the lifecycle script continues with the following commands. Wrap the per-service setup and readiness commands in step 5 as Ansible tasks before enabling unattended deployment. In particular, a successful `compose up` alone does not establish database, broker, or API readiness.
+Dispatch one operation per milestone and wait for it to succeed before dispatching the next. `deploy` applies Terraform, starts any stopped VMs, bootstraps Docker, and installs and verifies the services in dependency order. `stop` stops the Compose services in reverse order, then stops the VMs with Airflow last so it can serve as the SSH jump host. Persistent disks and networking remain billable while stopped.
 
-```bash
-compose_on() {
-  ansible "$1" -b -m command -a "chdir=/opt/platform docker compose $2"
-}
-if [[ "$1" == stop ]]; then
-  for ((i=${#roles[@]}-1; i>=0; i--)); do
-    compose_on "${roles[i]}" 'stop --timeout 90'
-  done
-  gcloud compute instances stop "${vms[@]}" --project="$TF_VAR_project" --zone="$TF_VAR_zone"
-else
-  ansible-playbook deploy/ansible/bootstrap.yml
-  for role in "${roles[@]}"; do
-    compose_on "$role" 'config --quiet'
-    compose_on "$role" 'up -d'
-    # Run this role's initialization (first deploy) and readiness check (every start).
-  done
-fi
-```
+A successful `start` verifies Spark and Trino can read marker `42`, Ranger explicitly denies the restricted table, Kafka still contains the NiFi record recorded by deploy, and Atlas can look up its existing dataset. `destroy` permanently deletes the managed demo infrastructure and disk data. It removes leftover runner SSH rules before deleting the VPC and checks that Terraform state is empty. The state bucket is kept for future deployments.
 
-When the workflow is installed, dispatch **one operation per demo milestone**. Stop retains billable disks and networking. Destroy deletes the demo infrastructure and the data on its managed disks.
+## Opening the apps from Cloud Shell
 
-```bash
-gh workflow run platform.yml -f action=deploy
-# After the demo, retain state for a restart:
-gh workflow run platform.yml -f action=stop
-# At the next demo:
-gh workflow run platform.yml -f action=start
-# When the demo data can be discarded:
-gh workflow run platform.yml -f action=destroy
-```
-
-Acceptance checks after start are the Spark marker `42`, the same marker through Trino, an explicit Ranger denial on the restricted table, the retained Kafka record and the Atlas dataset lookup. After destroy, `terraform -chdir=infra/gcp state list` should be empty.
+The VMs have no public access. In Cloud Shell, clone this repo once and add `bash ~/data-platform/deploy/cloudshell/tunnels.sh` to `~/.bashrc`. Every new Cloud Shell then opens an IAP tunnel to each service. The script prints the Web Preview ports for each UI. Your account needs `roles/iap.tunnelResourceAccessor` and `roles/compute.viewer`.

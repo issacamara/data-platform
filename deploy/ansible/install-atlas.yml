@@ -125,6 +125,7 @@
           no_log: true
 
         - name: Create the install dataset
+          when: lookup('ansible.builtin.env', 'LIFECYCLE_ACTION') != 'start'
           ansible.builtin.uri:
             url: "{{ api }}/v2/entity"
             method: POST

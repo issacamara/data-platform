@@ -12,6 +12,11 @@ variable "region" { type = string }
 variable "zone" { type = string }
 variable "image" { type = string }
 variable "public_key" { type = string }
+variable "ui_source_ranges" {
+  type        = list(string)
+  default     = ["10.42.0.0/24"] # the demo subnet; add a VPN range to browse from a laptop
+  description = "Internal ranges allowed to open the web UIs"
+}
 
 provider "google" {
   project = var.project
@@ -98,6 +103,26 @@ resource "google_compute_firewall" "internal" {
   allow {
     protocol = "tcp"
     ports    = [each.value.port]
+  }
+}
+resource "google_compute_firewall" "ui" {
+  name          = "dp-ui"
+  network       = google_compute_network.demo.id
+  source_ranges = var.ui_source_ranges
+  target_tags   = ["dp-host"]
+  allow {
+    protocol = "tcp"
+    ports    = ["8080", "21000", "8443", "6080"]
+  }
+}
+resource "google_compute_firewall" "iap" {
+  name          = "dp-iap"
+  network       = google_compute_network.demo.id
+  source_ranges = ["35.235.240.0/20"] # Google IAP TCP forwarding, used by Cloud Shell
+  target_tags   = ["dp-host"]
+  allow {
+    protocol = "tcp"
+    ports    = ["22", "5432", "6080", "8080", "8443", "9083", "9092", "9878", "21000"]
   }
 }
 output "private_ips" {

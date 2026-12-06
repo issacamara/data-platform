@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+operation=${1:-install}
+case "$operation" in
+  install) ;;
+  stop) shift; : "${1:?specify at least one host to stop}" ;;
+  *) printf 'Unknown bootstrap operation: %s\n' "$operation" >&2; exit 2 ;;
+esac
+
 : "${RUNNER_TEMP:?}" "${GITHUB_RUN_ID:?}" "${GITHUB_RUN_ATTEMPT:?}"
 : "${TF_STATE_BUCKET:?}" "${TF_VAR_project:?}" "${TF_VAR_zone:?}" "${SSH_PRIVATE_KEY:?}"
 if [[ ${INSTALL_CORE:-false} == true ]]; then
@@ -20,6 +27,21 @@ if [[ ${INSTALL_ATLAS:-false} == true ]]; then
 fi
 umask 077
 ssh_dir=$(mktemp -d "$RUNNER_TEMP/demo-ssh.XXXXXX")
+rule="dp-runner-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+rule_created=false
+cleanup() {
+  local status=$?
+  if [[ "$rule_created" == true ]] && ! gcloud compute firewall-rules delete "$rule" --project="$TF_VAR_project" --quiet; then
+    printf 'Could not delete temporary firewall rule %s\n' "$rule" >&2
+    status=1
+  fi
+  rm -rf -- "$ssh_dir"
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
 unset SSH_PRIVATE_KEY
 ssh-keygen -y -f "$ssh_dir/key" >/dev/null
@@ -52,26 +74,25 @@ EOF
 export ANSIBLE_TIMEOUT=60 ANSIBLE_SSH_RETRIES=3
 export ANSIBLE_SSH_ARGS="-F \"$ssh_dir/config\" -o ControlMaster=auto -o ControlPersist=60s"
 
-rule="dp-runner-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 runner_ip=$(curl -4fsS --max-time 15 https://api.ipify.org)
 python3 -c 'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])' "$runner_ip"
 gcloud compute firewall-rules create "$rule" --project="$TF_VAR_project" \
   --network=dp-demo --direction=INGRESS --allow=tcp:22 \
   --source-ranges="$runner_ip/32" --target-tags=dp-airflow --quiet
+rule_created=true
 
-cleanup() {
-  local status=$?
-  if ! gcloud compute firewall-rules delete "$rule" --project="$TF_VAR_project" --quiet; then
-    printf 'Could not delete temporary firewall rule %s\n' "$rule" >&2
-    status=1
-  fi
-  exit "$status"
-}
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+if [[ "$operation" == stop ]]; then
+  for role in "$@"; do
+    ansible-playbook deploy/ansible/stop-services.yml --limit="$role"
+  done
+  exit 0
+fi
 
-ansible-playbook deploy/ansible/bootstrap.yml
+if [[ ${LIFECYCLE_ACTION:-} == start ]]; then
+  ansible platform -m ansible.builtin.wait_for_connection -a timeout=300
+else
+  ansible-playbook deploy/ansible/bootstrap.yml
+fi
 if [[ ${INSTALL_CORE:-false} == true ]]; then
   timeout --kill-after=15s 15m ansible-playbook deploy/ansible/install-core.yml
 fi

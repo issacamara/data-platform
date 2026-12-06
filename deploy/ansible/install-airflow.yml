@@ -189,6 +189,7 @@
           changed_when: false
 
         - name: Migrate the Airflow database
+          when: lookup('ansible.builtin.env', 'LIFECYCLE_ACTION') != 'start'
           ansible.builtin.command: timeout --kill-after=10s 600s docker run --rm --env-file /opt/platform/airflow.env -e PYTHONUNBUFFERED=1 {{ airflow_image }} db migrate
           register: airflow_migrate
           args:
@@ -228,6 +229,7 @@
           changed_when: false
 
         - name: Register the Spark SSH connection
+          when: lookup('ansible.builtin.env', 'LIFECYCLE_ACTION') != 'start'
           ansible.builtin.shell: |
             timeout --kill-after=5s 120s docker compose exec -T scheduler airflow connections delete spark_ssh </dev/null >/dev/null 2>&1 || true
             timeout --kill-after=5s 180s docker compose exec -T scheduler airflow connections add spark_ssh --conn-json "$CONN" </dev/null

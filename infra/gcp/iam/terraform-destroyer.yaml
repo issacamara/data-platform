@@ -1,0 +1,27 @@
+title: Demo Terraform Destroyer
+description: Read and delete the demo Terraform resources and remove stale runner firewall rules.
+stage: GA
+includedPermissions:
+  - compute.addresses.delete
+  - compute.addresses.deleteInternal
+  - compute.addresses.get
+  - compute.disks.delete
+  - compute.disks.get
+  - compute.firewalls.delete
+  - compute.firewalls.get
+  - compute.firewalls.list
+  - compute.globalOperations.get
+  - compute.instances.delete
+  - compute.instances.get
+  - compute.networks.delete
+  - compute.networks.get
+  - compute.networks.updatePolicy
+  - compute.projects.get
+  - compute.regionOperations.get
+  - compute.routers.delete
+  - compute.routers.get
+  - compute.routers.update
+  - compute.subnetworks.delete
+  - compute.subnetworks.get
+  - compute.zoneOperations.get
+  - resourcemanager.projects.get

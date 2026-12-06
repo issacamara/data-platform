@@ -1,0 +1,91 @@
+name: Demo platform
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Deploy, stop, start, or permanently destroy the demo
+        type: choice
+        required: true
+        options: [deploy, stop, start, destroy]
+
+permissions: {}
+
+concurrency:
+  group: data-platform-demo
+  cancel-in-progress: false
+
+jobs:
+  platform:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: demo
+    timeout-minutes: 225
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.10.2"
+          terraform_wrapper: false
+      - name: Install Ansible
+        if: inputs.action != 'destroy'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ansible-core
+      - name: Authenticate Terraform provisioner
+        id: provision
+        if: inputs.action == 'deploy'
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_TERRAFORM_SERVICE_ACCOUNT }}
+          export_environment_variables: false
+      - name: Authenticate VM lifecycle operator
+        id: lifecycle
+        if: inputs.action != 'destroy'
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          export_environment_variables: false
+      - name: Authenticate SSH bootstrap operator
+        id: bootstrap
+        if: inputs.action != 'destroy'
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_BOOTSTRAP_SERVICE_ACCOUNT }}
+          export_environment_variables: false
+      - name: Authenticate Terraform destroy operator
+        id: destroy
+        if: inputs.action == 'destroy' && vars.GCP_DESTROY_SERVICE_ACCOUNT != ''
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DESTROY_SERVICE_ACCOUNT }}
+          export_environment_variables: false
+      - name: Run lifecycle operation
+        env:
+          ACTION: ${{ inputs.action }}
+          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+          TF_VAR_project: ${{ vars.GCP_PROJECT }}
+          TF_VAR_region: ${{ vars.GCP_REGION }}
+          TF_VAR_zone: ${{ vars.GCP_ZONE }}
+          TF_VAR_image: ${{ vars.GCE_IMAGE }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          PROVISION_CREDENTIALS: ${{ steps.provision.outputs.credentials_file_path }}
+          LIFECYCLE_CREDENTIALS: ${{ steps.lifecycle.outputs.credentials_file_path }}
+          BOOTSTRAP_CREDENTIALS: ${{ steps.bootstrap.outputs.credentials_file_path }}
+          DESTROY_CREDENTIALS: ${{ steps.destroy.outputs.credentials_file_path }}
+          KAFKA_CLUSTER_ID: ${{ vars.KAFKA_CLUSTER_ID }}
+          DEMO_DATABASE_PASSWORDS: ${{ (inputs.action == 'deploy' || inputs.action == 'start') && secrets.DEMO_DATABASE_PASSWORDS || '' }}
+          DEMO_ACCESS_PASSWORDS: ${{ (inputs.action == 'deploy' || inputs.action == 'start') && secrets.DEMO_ACCESS_PASSWORDS || '' }}
+          DEMO_NIFI_SECRETS: ${{ (inputs.action == 'deploy' || inputs.action == 'start') && secrets.DEMO_NIFI_SECRETS || '' }}
+          DEMO_ATLAS_SECRETS: ${{ (inputs.action == 'deploy' || inputs.action == 'start') && secrets.DEMO_ATLAS_SECRETS || '' }}
+        run: bash deploy/lifecycle.sh "$ACTION"
