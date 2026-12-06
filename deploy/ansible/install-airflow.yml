@@ -57,7 +57,8 @@
       ansible.builtin.copy:
         content: |
           #!/bin/sh
-          cd /opt/platform && exec docker compose exec -T spark /opt/spark/bin/spark-submit --version
+          # stdin must not stay attached to the SSH channel, or compose waits for it to close.
+          cd /opt/platform && exec timeout 90s docker compose exec -T spark /opt/spark/bin/spark-submit --version </dev/null
         dest: /usr/local/sbin/airflow-spark-check
         owner: root
         group: root
@@ -240,7 +241,7 @@
           changed_when: true
 
         - name: Run the SSHOperator task against Spark
-          ansible.builtin.command: timeout --kill-after=10s 300s docker compose exec -T scheduler airflow dags test spark_ssh_smoke
+          ansible.builtin.shell: timeout --kill-after=10s 300s docker compose exec -T -e PYTHONUNBUFFERED=1 scheduler airflow dags test spark_ssh_smoke </dev/null
           args:
             chdir: /opt/platform
           register: airflow_dag
