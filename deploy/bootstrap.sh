@@ -6,7 +6,7 @@ set -euo pipefail
 if [[ ${INSTALL_CORE:-false} == true ]]; then
   : "${KAFKA_CLUSTER_ID:?}" "${DEMO_DATABASE_PASSWORDS:?}"
 fi
-if [[ ${INSTALL_ANALYTICS:-false} == true ]]; then
+if [[ ${INSTALL_ANALYTICS:-false} == true || ${INSTALL_AIRFLOW:-false} == true ]]; then
   : "${DEMO_DATABASE_PASSWORDS:?}"
 fi
 if [[ ${INSTALL_ACCESS:-false} == true ]]; then
@@ -87,4 +87,7 @@ if [[ ${INSTALL_NIFI:-false} == true ]]; then
 fi
 if [[ ${INSTALL_ATLAS:-false} == true ]]; then
   timeout --kill-after=15s 75m ansible-playbook deploy/ansible/install-atlas.yml
+fi
+if [[ ${INSTALL_AIRFLOW:-false} == true ]]; then
+  timeout --kill-after=15s 20m ansible-playbook deploy/ansible/install-airflow.yml
 fi

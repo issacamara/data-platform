@@ -332,70 +332,21 @@ The [Atlas playbook](deploy/ansible/install-atlas.yml) creates the `ATLAS_HOOK` 
 
 The smoke check waits for the status `ACTIVE`, creates the `install-smoke@demo` dataset through the REST API, stops and starts Atlas, then requires the same GUID and name afterwards.
 
-### Airflow and ODCS validation
+### Airflow
 
-Start from the Apache Airflow 3 image with compatible PostgreSQL and SSH providers installed using the exact Airflow release constraints. Example Compose file. Have the runner distribute a protected `airflow.env` file shared by these containers. Percent-encode special characters in the PostgreSQL URL password.
-
-```yaml
-x-runtime: &runtime
-  image: ${AIRFLOW_IMAGE:?required}
-  env_file: airflow.env
-  restart: unless-stopped
-  volumes: ["aflogs:/opt/airflow/logs", "./dags:/opt/airflow/dags:ro"]
-services:
-  api:
-    <<: *runtime
-    command: api-server
-    ports: ["127.0.0.1:8080:8080"]
-  scheduler:
-    <<: *runtime
-    command: scheduler
-  processor:
-    <<: *runtime
-    command: dag-processor
-volumes:
-  aflogs: {}
-```
-
-```dotenv
-AIRFLOW__CORE__EXECUTOR=LocalExecutor
-AIRFLOW__CORE__PARALLELISM=1
-AIRFLOW__CORE__LOAD_EXAMPLES=False
-AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:<encoded-password>@dp-postgres:5432/airflow
-AIRFLOW__API_AUTH__JWT_SECRET=<shared-random-signing-secret>
-AIRFLOW__CORE__FERNET_KEY=<stable-fernet-key>
-AIRFLOW__CORE__EXECUTION_API_SERVER_URL=http://api:8080/execution/
-```
-
-**Airflow host.** Run migrations before the services. Provide the Airflow task user a dedicated SSH key, a verified Spark host key and restricted access to a Spark-side wrapper that executes `docker compose exec -T spark /opt/spark/bin/spark-submit --version`. Register the SSH connection and test an `SSHOperator` task against it.
+After PostgreSQL and Spark pass their checks, dispatch the Airflow install through the `demo` approval gate. It needs only the existing `DEMO_DATABASE_PASSWORDS` secret.
 
 ```bash
-dc run --rm api db migrate
-dc up -d api scheduler processor
-dc exec -T scheduler airflow db check
-dc exec -T scheduler airflow jobs check --job-type SchedulerJob --allow-multiple
-dc exec -T scheduler airflow providers list | grep -E 'ssh|postgres'
+gh workflow run bootstrap-demo.yml --ref main -f install_airflow=true
 ```
 
-**Runner.** ODCS is a specification. Fetch the pinned release's schema and install the validator in the CI environment. This check accepts an ODCS YAML contract path and reports JSON Schema violations. Use a known-valid example from the same ODCS release and a copy with its required `kind` field removed for the negative test.
+The [Airflow playbook](deploy/ansible/install-airflow.yml) pins the Apache Airflow 3.3.2 image by digest, whose bundled SSH and PostgreSQL providers it checks. It generates the Fernet key, the JWT signing secret and a dedicated SSH key once on the Airflow host, and writes a protected `airflow.env` with the percent-encoded database URL. The [Compose role](deploy/compose/airflow/compose.yaml) runs the API server (bound to loopback), scheduler and DAG processor with the local executor.
 
-```bash
-python3 -m venv "$RUNNER_TEMP/odcs"
-"$RUNNER_TEMP/odcs/bin/pip" install 'jsonschema==4.25.1' 'PyYAML==6.0.2'
-curl -fsSL https://raw.githubusercontent.com/bitol-io/open-data-contract-standard/v3.0.2/schema/odcs-json-schema-v3.0.2.json \
-  -o contracts/odcs.schema.json
-"$RUNNER_TEMP/odcs/bin/python" - contracts/odcs.schema.json "$CONTRACT_PATH" <<'PY'
-import json, sys, yaml
-from jsonschema.validators import validator_for
-schema = json.load(open(sys.argv[1]))
-cls = validator_for(schema)
-cls.check_schema(schema)
-v = cls(schema)
-contract = yaml.safe_load(open(sys.argv[2]))
-v.validate(contract)
-assert not v.is_valid({k: value for k, value in contract.items() if k != "kind"})
-PY
-```
+On the Spark host it creates the `airflow-task` user. Its authorized key is restricted to one wrapper, run through a narrow `sudo` rule, that executes `spark-submit --version` in the Spark container. The playbook registers the `spark_ssh` connection with the Spark host key. It then checks the database, the scheduler heartbeat and the providers, and runs the [`spark_ssh_smoke`](deploy/compose/airflow/dags/spark_ssh_smoke.py) DAG, requiring a Spark version in its output.
+
+### ODCS validation
+
+The [ODCS workflow](.github/workflows/odcs-validate.yml) runs on pull requests that change `contracts/` and needs no VMs or approval. [`odcs-validate.sh`](deploy/tests/odcs-validate.sh) fetches the pinned ODCS v3.0.2 JSON Schema, validates each `contracts/*.odcs.yaml` file, and requires a copy without `kind` to fail. [`telecom-install.odcs.yaml`](contracts/telecom-install.odcs.yaml) is the valid example.
 
 ## 6. Deploy, stop, start and destroy
 

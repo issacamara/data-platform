@@ -27,6 +27,10 @@ on:
         description: Build and install Atlas and verify its metadata survives a restart
         type: boolean
         default: false
+      install_airflow:
+        description: Install Airflow and verify an SSH task runs on the Spark host
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -70,8 +74,9 @@ jobs:
           INSTALL_ACCESS: ${{ inputs.install_access }}
           INSTALL_NIFI: ${{ inputs.install_nifi }}
           INSTALL_ATLAS: ${{ inputs.install_atlas }}
+          INSTALL_AIRFLOW: ${{ inputs.install_airflow }}
           KAFKA_CLUSTER_ID: ${{ vars.KAFKA_CLUSTER_ID }}
-          DEMO_DATABASE_PASSWORDS: ${{ (inputs.install_core || inputs.install_analytics || inputs.install_access) && secrets.DEMO_DATABASE_PASSWORDS || '' }}
+          DEMO_DATABASE_PASSWORDS: ${{ (inputs.install_core || inputs.install_analytics || inputs.install_access || inputs.install_airflow) && secrets.DEMO_DATABASE_PASSWORDS || '' }}
           DEMO_ACCESS_PASSWORDS: ${{ inputs.install_access && secrets.DEMO_ACCESS_PASSWORDS || '' }}
           DEMO_NIFI_SECRETS: ${{ inputs.install_nifi && secrets.DEMO_NIFI_SECRETS || '' }}
           DEMO_ATLAS_SECRETS: ${{ inputs.install_atlas && secrets.DEMO_ATLAS_SECRETS || '' }}
