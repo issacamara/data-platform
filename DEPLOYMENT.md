@@ -344,9 +344,9 @@ The [Airflow playbook](deploy/ansible/install-airflow.yml) pins the Apache Airfl
 
 On the Spark host it creates the `airflow-task` user. Its authorized key is restricted to one wrapper, run through a narrow `sudo` rule, that executes `spark-submit --version` in the Spark container. The playbook registers the `spark_ssh` connection with the Spark host key. It then checks the database, the scheduler heartbeat and the providers, and runs the [`spark_ssh_smoke`](deploy/compose/airflow/dags/spark_ssh_smoke.py) DAG, requiring a Spark version in its output.
 
-### ODCS validation
+### ODCS and ODPS validation
 
-The [ODCS workflow](.github/workflows/odcs-validate.yml) runs on pull requests that change `contracts/` and needs no VMs or approval. [`odcs-validate.sh`](deploy/tests/odcs-validate.sh) fetches the pinned ODCS v3.0.2 JSON Schema, validates each `contracts/*.odcs.yaml` file, and requires a copy without `kind` to fail. [`telecom-install.odcs.yaml`](contracts/telecom-install.odcs.yaml) is the valid example.
+The [ODCS workflow](.github/workflows/odcs-validate.yml) runs on pull requests that change `contracts/` and needs no VMs or approval. [`odcs-validate.sh`](deploy/tests/odcs-validate.sh) fetches the pinned ODCS v3.0.2 JSON Schema, validates each `contracts/*.odcs.yaml` file, and requires a copy without `kind` to fail. [`telecom-install.odcs.yaml`](contracts/telecom-install.odcs.yaml) is the valid example. The same workflow validates each `contracts/*.odps.yaml` product against the pinned ODPS v1.1.0 schema through the same script and negative check, and [`telecom-install.odps.yaml`](contracts/telecom-install.odps.yaml) is its valid example, whose output port points at that contract.
 
 ## 6. Deploy, stop, start and destroy
 

@@ -1,4 +1,4 @@
-name: Validate ODCS contracts
+name: Validate ODCS contracts and ODPS products
 
 on:
   pull_request:
@@ -26,4 +26,11 @@ jobs:
           shopt -s nullglob
           for contract in contracts/*.odcs.yaml; do
             bash deploy/tests/odcs-validate.sh "$contract"
+          done
+      - name: Validate every product against ODPS v1.1.0
+        run: |
+          shopt -s nullglob
+          for product in contracts/*.odps.yaml; do
+            SCHEMA_URL=https://raw.githubusercontent.com/bitol-io/open-data-product-standard/v1.1.0/schema/odps-json-schema-v1.1.0.json \
+              bash deploy/tests/odcs-validate.sh "$product"
           done
