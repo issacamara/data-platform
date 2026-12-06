@@ -12,6 +12,9 @@ fi
 if [[ ${INSTALL_ACCESS:-false} == true ]]; then
   : "${DEMO_DATABASE_PASSWORDS:?}" "${DEMO_ACCESS_PASSWORDS:?}"
 fi
+if [[ ${INSTALL_NIFI:-false} == true ]]; then
+  : "${DEMO_NIFI_SECRETS:?}"
+fi
 umask 077
 ssh_dir=$(mktemp -d "$RUNNER_TEMP/demo-ssh.XXXXXX")
 printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
@@ -75,4 +78,7 @@ if [[ ${INSTALL_ANALYTICS:-false} == true ]]; then
 fi
 if [[ ${INSTALL_ACCESS:-false} == true ]]; then
   timeout --kill-after=15s 20m ansible-playbook deploy/ansible/install-access.yml
+fi
+if [[ ${INSTALL_NIFI:-false} == true ]]; then
+  timeout --kill-after=15s 15m ansible-playbook deploy/ansible/install-nifi.yml
 fi

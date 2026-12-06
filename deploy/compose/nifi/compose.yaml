@@ -1,0 +1,26 @@
+services:
+  nifi:
+    image: ${NIFI_IMAGE:?select an Apache NiFi image digest}
+    restart: unless-stopped
+    ports: ["127.0.0.1:8443:8443"]
+    environment:
+      SINGLE_USER_CREDENTIALS_USERNAME: demo-admin
+      SINGLE_USER_CREDENTIALS_PASSWORD: ${NIFI_PASSWORD:?required}
+      NIFI_SENSITIVE_PROPS_KEY: ${NIFI_KEY:?required}
+      NIFI_WEB_PROXY_HOST: localhost:8443,127.0.0.1:8443
+      NIFI_JVM_HEAP_INIT: 1g
+      NIFI_JVM_HEAP_MAX: 1g
+    volumes:
+      - conf:/opt/nifi/nifi-current/conf
+      - state:/opt/nifi/nifi-current/state
+      - flowfile:/opt/nifi/nifi-current/flowfile_repository
+      - content:/opt/nifi/nifi-current/content_repository
+      - provenance:/opt/nifi/nifi-current/provenance_repository
+      - database:/opt/nifi/nifi-current/database_repository
+volumes:
+  conf: {}
+  state: {}
+  flowfile: {}
+  content: {}
+  provenance: {}
+  database: {}

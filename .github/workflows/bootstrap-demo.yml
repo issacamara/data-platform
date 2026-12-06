@@ -19,6 +19,10 @@ on:
         description: Install Ranger and verify Trino access policies
         type: boolean
         default: false
+      install_nifi:
+        description: Install NiFi and verify a flow publishes to Kafka
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -60,7 +64,9 @@ jobs:
           INSTALL_OZONE: ${{ inputs.install_ozone }}
           INSTALL_ANALYTICS: ${{ inputs.install_analytics }}
           INSTALL_ACCESS: ${{ inputs.install_access }}
+          INSTALL_NIFI: ${{ inputs.install_nifi }}
           KAFKA_CLUSTER_ID: ${{ vars.KAFKA_CLUSTER_ID }}
           DEMO_DATABASE_PASSWORDS: ${{ (inputs.install_core || inputs.install_analytics || inputs.install_access) && secrets.DEMO_DATABASE_PASSWORDS || '' }}
           DEMO_ACCESS_PASSWORDS: ${{ inputs.install_access && secrets.DEMO_ACCESS_PASSWORDS || '' }}
+          DEMO_NIFI_SECRETS: ${{ inputs.install_nifi && secrets.DEMO_NIFI_SECRETS || '' }}
         run: bash deploy/bootstrap.sh
