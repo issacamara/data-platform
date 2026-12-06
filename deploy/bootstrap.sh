@@ -70,6 +70,8 @@ Host *
   IdentitiesOnly yes
   StrictHostKeyChecking accept-new
 EOF
+# A booting VM can answer SSH slowly; the 10s default fails whole runs.
+export ANSIBLE_TIMEOUT=60 ANSIBLE_SSH_RETRIES=3
 export ANSIBLE_SSH_ARGS="-F \"$ssh_dir/config\" -o ControlMaster=auto -o ControlPersist=60s"
 
 runner_ip=$(curl -4fsS --max-time 15 https://api.ipify.org)
@@ -110,5 +112,5 @@ if [[ ${INSTALL_ATLAS:-false} == true ]]; then
   timeout --kill-after=15s 75m ansible-playbook deploy/ansible/install-atlas.yml
 fi
 if [[ ${INSTALL_AIRFLOW:-false} == true ]]; then
-  timeout --kill-after=15s 20m ansible-playbook deploy/ansible/install-airflow.yml
+  timeout --kill-after=15s 30m ansible-playbook deploy/ansible/install-airflow.yml
 fi

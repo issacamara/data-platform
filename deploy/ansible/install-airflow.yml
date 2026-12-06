@@ -57,7 +57,8 @@
       ansible.builtin.copy:
         content: |
           #!/bin/sh
-          cd /opt/platform && exec docker compose exec -T spark /opt/spark/bin/spark-submit --version
+          # stdin must not stay attached to the SSH channel, or compose waits for it to close.
+          cd /opt/platform && exec timeout 90s docker compose exec -T spark /opt/spark/bin/spark-submit --version </dev/null
         dest: /usr/local/sbin/airflow-spark-check
         owner: root
         group: root
@@ -157,9 +158,40 @@
 
     - name: Check Airflow and the Spark SSH task
       block:
+        - name: Pull the Airflow image
+          ansible.builtin.command: timeout --kill-after=10s 900s docker compose pull --quiet
+          args:
+            chdir: /opt/platform
+          changed_when: false
+
+        - name: Check the Airflow database login from a container
+          ansible.builtin.command:
+            argv:
+              - timeout
+              - --kill-after=5s
+              - 60s
+              - docker
+              - run
+              - --rm
+              - --env-file
+              - /opt/platform/airflow.env
+              - --entrypoint
+              - python
+              - "{{ airflow_image }}"
+              - -c
+              - |
+                import os, sqlalchemy as sa
+                engine = sa.create_engine(os.environ["AIRFLOW__DATABASE__SQL_ALCHEMY_CONN"], connect_args={"connect_timeout": 10})
+                print("database login ok:", engine.connect().execute(sa.text("select 1")).scalar())
+          args:
+            chdir: /opt/platform
+          register: airflow_db_login
+          changed_when: false
+
         - name: Migrate the Airflow database
           when: lookup('ansible.builtin.env', 'LIFECYCLE_ACTION') != 'start'
-          ansible.builtin.command: timeout --kill-after=10s 300s docker compose run --rm api db migrate
+          ansible.builtin.command: timeout --kill-after=10s 600s docker run --rm --env-file /opt/platform/airflow.env -e PYTHONUNBUFFERED=1 {{ airflow_image }} db migrate
+          register: airflow_migrate
           args:
             chdir: /opt/platform
           changed_when: true
@@ -185,7 +217,7 @@
           ansible.builtin.shell: |
             set -eu
             {{ dc }} airflow db check
-            {{ dc }} airflow jobs check --job-type SchedulerJob --allow-multiple
+            {{ dc }} airflow jobs check --job-type SchedulerJob --allow-multiple --limit 2
             test "$({{ dc }} airflow providers list | grep -cE 'apache-airflow-providers-(ssh|postgres) ')" = 2
           args:
             chdir: /opt/platform
@@ -199,10 +231,11 @@
         - name: Register the Spark SSH connection
           when: lookup('ansible.builtin.env', 'LIFECYCLE_ACTION') != 'start'
           ansible.builtin.shell: |
-            docker compose exec -T scheduler airflow connections delete spark_ssh >/dev/null 2>&1 || true
-            docker compose exec -T scheduler airflow connections add spark_ssh --conn-json "$CONN"
+            timeout --kill-after=5s 120s docker compose exec -T scheduler airflow connections delete spark_ssh </dev/null >/dev/null 2>&1 || true
+            timeout --kill-after=5s 180s docker compose exec -T scheduler airflow connections add spark_ssh --conn-json "$CONN" </dev/null
           args:
             chdir: /opt/platform
+          register: airflow_conn
           environment:
             CONN: >-
               {{ {'conn_type': 'ssh', 'host': 'dp-spark.' ~ dns_suffix, 'login': 'airflow-task', 'port': 22,
@@ -210,7 +243,7 @@
           changed_when: true
 
         - name: Run the SSHOperator task against Spark
-          ansible.builtin.command: timeout --kill-after=10s 300s docker compose exec -T scheduler airflow dags test spark_ssh_smoke
+          ansible.builtin.shell: timeout --kill-after=10s 300s docker compose exec -T -e PYTHONUNBUFFERED=1 scheduler airflow dags test spark_ssh_smoke </dev/null
           args:
             chdir: /opt/platform
           register: airflow_dag
@@ -224,14 +257,19 @@
         - name: Collect Airflow evidence
           ansible.builtin.shell: |
             docker compose ps -a --format '{{ "{{.Service}} {{.State}} {{.Status}}" }}'
-            timeout --kill-after=5s 15s docker compose logs --no-color --tail 40 scheduler api 2>&1 | cut -c1-240
+            timeout --kill-after=5s 15s docker compose logs --no-color --tail 40 scheduler api 2>&1 | grep -v 'Password for user' | cut -c1-240
             echo "--- dags test"
             printf '%s\n%s\n' "$OUT" "$ERR" | tail -n 40 | cut -c1-240
+            echo "--- login and migrate"
+            printf '%s\n%s\n' "$LOGIN" "$MIGRATE" | tail -n 40 | cut -c1-240
+            docker ps -aq --filter label=com.docker.compose.oneoff=True | xargs -r docker rm -f >/dev/null
           args:
             chdir: /opt/platform
           environment:
             OUT: "{{ airflow_dag.stdout | default('') }}"
             ERR: "{{ airflow_dag.stderr | default('') }}"
+            LOGIN: "{{ (airflow_db_login.stdout | default('')) ~ (airflow_db_login.stderr | default('')) ~ (airflow_db_login.msg | default('')) ~ (airflow_conn.stdout | default('')) ~ (airflow_conn.stderr | default('')) }}"
+            MIGRATE: "{{ (airflow_migrate.stdout | default('')) ~ (airflow_migrate.stderr | default('')) }}"
           register: airflow_evidence
           changed_when: false
           failed_when: false
