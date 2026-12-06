@@ -1,0 +1,126 @@
+---
+- name: Install NiFi and publish a flow to Kafka
+  hosts: nifi
+  gather_facts: false
+  become: true
+  vars:
+    nifi_image: apache/nifi@sha256:bc4f695c6ae29c51b68062a16463fb4f6c93ccac8609e774d5097af0be034672 # 2.13.0
+    nifi_secrets: "{{ lookup('ansible.builtin.env', 'DEMO_NIFI_SECRETS') | from_json }}"
+    kafka_hostname: "dp-kafka.{{ lookup('ansible.builtin.env', 'TF_VAR_zone') }}.c.{{ lookup('ansible.builtin.env', 'TF_VAR_project') }}.internal"
+    smoke_marker: "nifi-smoke-{{ lookup('ansible.builtin.env', 'GITHUB_RUN_ID') }}-{{ lookup('ansible.builtin.env', 'GITHUB_RUN_ATTEMPT') }}"
+  tasks:
+    - name: Validate NiFi secrets
+      ansible.builtin.assert:
+        that: nifi_secrets[item] is match('^[A-Za-z0-9_-]{12,}$')
+      loop: [admin_password, sensitive_props_key]
+      no_log: true
+
+    - name: Protect service files on the host
+      ansible.builtin.file:
+        path: /opt/platform
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Copy NiFi service files
+      ansible.builtin.copy:
+        src: "../compose/nifi/{{ item.src }}"
+        dest: "/opt/platform/{{ item.dest }}"
+        mode: '0644'
+      loop:
+        - { src: compose.yaml, dest: compose.yaml }
+        - { src: smoke-flow.py, dest: smoke-flow.py }
+
+    - name: Set the NiFi image and protected credentials
+      ansible.builtin.copy:
+        content: |
+          NIFI_IMAGE={{ nifi_image }}
+          NIFI_PASSWORD={{ nifi_secrets.admin_password }}
+          NIFI_KEY={{ nifi_secrets.sensitive_props_key }}
+        dest: /opt/platform/.env
+        mode: '0600'
+      no_log: true
+
+    - name: Start NiFi
+      ansible.builtin.command: docker compose up -d
+      args:
+        chdir: /opt/platform
+      register: nifi_up
+      changed_when: nifi_up.stderr is search('Created|Recreated|Started')
+
+    - name: Wait for NiFi to accept the admin login
+      ansible.builtin.uri:
+        url: https://localhost:8443/nifi-api/access/token
+        method: POST
+        body_format: form-urlencoded
+        body:
+          username: demo-admin
+          password: "{{ nifi_secrets.admin_password }}"
+        status_code: 201
+        validate_certs: false
+        use_proxy: false
+        timeout: 5
+      register: nifi_login
+      until: nifi_login.status | default(-1) == 201
+      retries: 60
+      delay: 5
+      changed_when: false
+      ignore_errors: true
+      no_log: true
+
+    - name: Collect NiFi state when the login does not work
+      when: nifi_login.status | default(-1) != 201
+      ansible.builtin.shell: |
+        docker compose ps -a --format '{{ "{{.Service}} {{.State}} {{.Status}}" }}'
+        timeout --kill-after=5s 15s docker compose logs --no-color --tail 400 nifi 2>&1 |
+          grep -Eio 'OutOfMemoryError|Address already in use|Invalid .{0,60}|password.{0,40}(length|characters)|sensitive.{0,60}|UnknownHostException|No space left on device|Started Application in [0-9.]+ seconds|Started .{0,30}Server' | sort | uniq -c
+      args:
+        chdir: /opt/platform
+      register: nifi_startup
+      changed_when: false
+      failed_when: false
+
+    - name: Require a working NiFi login
+      ansible.builtin.assert:
+        that: nifi_login.status | default(-1) == 201
+        fail_msg: "NiFi login did not work (HTTP {{ nifi_login.status | default(-1) }}). {{ nifi_startup.stdout | default('') }}"
+
+    - name: Publish a GenerateFlowFile to PublishKafka flow
+      ansible.builtin.command: python3 /opt/platform/smoke-flow.py {{ kafka_hostname }}:9092 install-smoke {{ smoke_marker }}
+      args:
+        stdin: "{{ nifi_secrets.admin_password }}"
+      register: nifi_flow
+      changed_when: true
+      failed_when: false
+      no_log: true
+
+    - name: Require the NiFi flow to run
+      ansible.builtin.assert:
+        that: nifi_flow.rc | default(1) == 0
+        fail_msg: "NiFi flow setup failed: {{ nifi_flow.stdout | default('') }} {{ nifi_flow.stderr | default('') }}"
+
+- name: Verify the NiFi record arrived in Kafka
+  hosts: kafka
+  gather_facts: false
+  become: true
+  vars:
+    smoke_marker: "nifi-smoke-{{ lookup('ansible.builtin.env', 'GITHUB_RUN_ID') }}-{{ lookup('ansible.builtin.env', 'GITHUB_RUN_ATTEMPT') }}"
+  tasks:
+    - name: Read the install topic until the NiFi marker appears
+      ansible.builtin.command: >-
+        timeout --kill-after=5s 40s docker compose exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh
+        --bootstrap-server localhost:9092 --topic install-smoke --from-beginning --timeout-ms 20000
+      args:
+        chdir: /opt/platform
+      register: kafka_records
+      until: smoke_marker in kafka_records.stdout_lines
+      retries: 4
+      delay: 5
+      failed_when: false
+      changed_when: false
+
+    - name: Require the NiFi record in Kafka
+      ansible.builtin.assert:
+        that: smoke_marker in kafka_records.stdout_lines
+        fail_msg: "Marker {{ smoke_marker }} not found in install-smoke ({{ kafka_records.stdout_lines | length }} records read)."

@@ -308,48 +308,15 @@ Ranger registers `telecom-trino` and lets the analyst execute queries and select
 
 ### NiFi
 
-Use the official `apache/nifi` image. Example Compose file for the NiFi VM. Store the login password and sensitive-properties key in the role's protected environment file. Keep the key stable across container replacement.
-
-```yaml
-services:
-  nifi:
-    image: ${NIFI_IMAGE:?required}
-    restart: unless-stopped
-    ports: ["127.0.0.1:8443:8443"]
-    environment:
-      SINGLE_USER_CREDENTIALS_USERNAME: demo-admin
-      SINGLE_USER_CREDENTIALS_PASSWORD: ${NIFI_PASSWORD:?required}
-      NIFI_SENSITIVE_PROPS_KEY: ${NIFI_KEY:?required}
-      NIFI_WEB_PROXY_HOST: localhost:8443
-    volumes:
-      - conf:/opt/nifi/nifi-current/conf
-      - state:/opt/nifi/nifi-current/state
-      - flowfile:/opt/nifi/nifi-current/flowfile_repository
-      - content:/opt/nifi/nifi-current/content_repository
-      - provenance:/opt/nifi/nifi-current/provenance_repository
-      - database:/opt/nifi/nifi-current/database_repository
-volumes:
-  conf: {}
-  state: {}
-  flowfile: {}
-  content: {}
-  provenance: {}
-  database: {}
-```
-
-**NiFi host.** `dc up -d nifi`. From an authorized SSH client with the jump configuration from step 4, forward the UI. Sign in, add a stopped `GenerateFlowFile → PublishKafka` flow, set its broker to `dp-kafka:9092` (or the configured Kafka hostname and port), set its topic to `install-smoke`, then run the generator once. For NiFi releases using Kafka controller services, configure the broker on the controller service and enable it first.
+After Kafka passes its checks, dispatch the NiFi install through the `demo` approval gate.
 
 ```bash
-ssh -N -L 8443:localhost:8443 "$(jq -r .nifi "$RUNNER_TEMP/ips.json")"
+gh workflow run bootstrap-demo.yml --ref main -f install_nifi=true
 ```
 
-**Kafka host.** Read the generated record and verify the payload.
+The `demo` environment needs a `DEMO_NIFI_SECRETS` JSON secret with `admin_password` and `sensitive_props_key` keys, each 12 or more characters from `A-Za-z0-9_-`. Keep the sensitive-properties key stable for the lifetime of the NiFi volumes.
 
-```bash
-dc exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh \
-  --bootstrap-server localhost:9092 --topic install-smoke --from-beginning \
-  --max-messages 1 --timeout-ms 30000
-```
+The [NiFi playbook](deploy/ansible/install-nifi.yml) pins NiFi 2.13.0 and deploys the [NiFi Compose role](deploy/compose/nifi/compose.yaml), with the UI bound to loopback. It waits for the single-user login, then [`smoke-flow.py`](deploy/compose/nifi/smoke-flow.py) uses the REST API to build a `GenerateFlowFile → PublishKafka` flow to `dp-kafka:9092` and run it once. It reads `install-smoke` on the Kafka host and requires the run's unique marker. To use the UI, forward it with `ssh -N -L 8443:localhost:8443` through the Airflow jump host.
 
 ### Atlas
 
