@@ -51,7 +51,7 @@ def set_state(kind, ident, state):
     call("PUT", f"/{kind}/{ident}/run-status", {"revision": revision, "state": state})
 
 
-token = call("POST", "/access/token", form={"username": "demo-admin", "password": password})
+token = call("POST", "/access/token", form={"username": "admin", "password": password})
 root = call("GET", "/flow/process-groups/root")["processGroupFlow"]["id"]
 group = create(f"/process-groups/{root}/process-groups", {"name": f"install-smoke-{marker}"})
 

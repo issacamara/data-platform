@@ -141,6 +141,12 @@
         dest: /opt/platform/.env
         mode: '0600'
 
+    - name: Set the Airflow admin login
+      ansible.builtin.copy:
+        content: '{"admin": "Admin1234567"}'
+        dest: /opt/platform/simple_auth_passwords.json
+        mode: '0644'
+
     - name: Write the protected Airflow environment
       ansible.builtin.copy:
         content: |
@@ -151,6 +157,8 @@
           AIRFLOW__API_AUTH__JWT_SECRET={{ (airflow_keys.results | selectattr('item', 'eq', 'jwt') | first).content | b64decode | trim }}
           AIRFLOW__CORE__FERNET_KEY={{ (airflow_keys.results | selectattr('item', 'eq', 'fernet') | first).content | b64decode | trim }}
           AIRFLOW__CORE__EXECUTION_API_SERVER_URL=http://api:8080/execution/
+          AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS=admin:admin
+          AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE=/opt/airflow/simple_auth_passwords.json
         dest: /opt/platform/airflow.env
         mode: '0600'
       no_log: true

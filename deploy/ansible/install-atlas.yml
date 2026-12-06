@@ -30,16 +30,11 @@
   vars:
     dockerfile: ../../images/atlas/Dockerfile
     image_tag: "data-platform/atlas:{{ lookup('ansible.builtin.file', dockerfile) | hash('sha256') }}"
-    atlas_secrets: "{{ lookup('ansible.builtin.env', 'DEMO_ATLAS_SECRETS') | from_json }}"
+    atlas_admin_password: Admin1234567 # demo login chosen by the owner; the UI is reachable only through IAP
     kafka_hostname: "dp-kafka.{{ lookup('ansible.builtin.env', 'TF_VAR_zone') }}.c.{{ lookup('ansible.builtin.env', 'TF_VAR_project') }}.internal"
     api: http://127.0.0.1:21000/api/atlas
     dataset_url: "http://127.0.0.1:21000/api/atlas/v2/entity/uniqueAttribute/type/DataSet?attr:qualifiedName=install-smoke%40demo"
   tasks:
-    - name: Validate the Atlas admin password
-      ansible.builtin.assert:
-        that: atlas_secrets.admin_password is match('^[A-Za-z0-9_-]{12,}$')
-      no_log: true
-
     - name: Protect service files on the host
       ansible.builtin.file:
         path: /opt/platform
@@ -94,7 +89,7 @@
 
     - name: Install the Atlas admin login
       ansible.builtin.copy:
-        content: "admin=ADMIN::{{ (atlas_secrets.admin_password ~ '{admin}') | hash('sha256') }}\n"
+        content: "admin=ADMIN::{{ (atlas_admin_password ~ '{admin}') | hash('sha256') }}\n"
         dest: /opt/platform/users-credentials.properties
         mode: '0644'
       register: atlas_users
@@ -113,7 +108,7 @@
           ansible.builtin.uri:
             url: "{{ api }}/admin/status"
             url_username: admin
-            url_password: "{{ atlas_secrets.admin_password }}"
+            url_password: "{{ atlas_admin_password }}"
             force_basic_auth: true
             use_proxy: false
             timeout: 10
@@ -130,7 +125,7 @@
             url: "{{ api }}/v2/entity"
             method: POST
             url_username: admin
-            url_password: "{{ atlas_secrets.admin_password }}"
+            url_password: "{{ atlas_admin_password }}"
             force_basic_auth: true
             use_proxy: false
             body_format: json
@@ -150,7 +145,7 @@
           ansible.builtin.uri:
             url: "{{ dataset_url }}"
             url_username: admin
-            url_password: "{{ atlas_secrets.admin_password }}"
+            url_password: "{{ atlas_admin_password }}"
             force_basic_auth: true
             use_proxy: false
             timeout: 30
@@ -174,7 +169,7 @@
           ansible.builtin.uri:
             url: "{{ api }}/admin/status"
             url_username: admin
-            url_password: "{{ atlas_secrets.admin_password }}"
+            url_password: "{{ atlas_admin_password }}"
             force_basic_auth: true
             use_proxy: false
             timeout: 10
@@ -189,7 +184,7 @@
           ansible.builtin.uri:
             url: "{{ dataset_url }}"
             url_username: admin
-            url_password: "{{ atlas_secrets.admin_password }}"
+            url_password: "{{ atlas_admin_password }}"
             force_basic_auth: true
             use_proxy: false
             timeout: 30

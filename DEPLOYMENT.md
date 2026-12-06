@@ -326,7 +326,29 @@ After Kafka passes its checks, dispatch the Atlas install through the `demo` app
 gh workflow run bootstrap-demo.yml --ref main -f install_atlas=true
 ```
 
-The `demo` environment needs a `DEMO_ATLAS_SECRETS` JSON secret with an `admin_password` key of 12 or more characters from `A-Za-z0-9_-`.
+## Demo logins
+
+Every app uses the same demo password. The playbooks set it directly and override the matching GitHub secrets, so the secrets only need to exist.
+
+| App | Username | Password |
+|---|---|---|
+| Airflow | `admin` | `Admin1234567` |
+| Atlas | `admin` | `Admin1234567` |
+| NiFi | `admin` | `Admin1234567` |
+| Ranger | `admin` | `Admin1234567` |
+| Trino | `analyst` | `Admin1234567` |
+
+Hive, Ozone and Kafka have no web login.
+
+Other credentials still come from the GitHub `demo` environment. GitHub hides their values, so read them from wherever you saved them:
+
+| Credential | Secret and key |
+|---|---|
+| Postgres roles `admin`, `metastore`, `ranger`, `airflow` | `DEMO_DATABASE_PASSWORDS`, key of the same name |
+| Ranger service users `keyadmin`, `tagsync`, `usersync` | `DEMO_ACCESS_PASSWORDS`, keys `ranger_keyadmin`, `ranger_tagsync`, `ranger_usersync` |
+| Trino internal shared secret | `DEMO_ACCESS_PASSWORDS`, key `trino_shared_secret` |
+| NiFi sensitive properties key | `DEMO_NIFI_SECRETS`, key `sensitive_props_key` |
+| Kafka cluster ID | `KAFKA_CLUSTER_ID` variable |
 
 The [Atlas playbook](deploy/ansible/install-atlas.yml) creates the `ATLAS_HOOK` and `ATLAS_ENTITIES` topics on Kafka. It then builds the [Atlas 2.4.0 image](images/atlas/Dockerfile) from the checksum-verified Apache source with the embedded HBase and Solr profile, using digest-pinned Maven and Temurin images. The [Atlas Compose role](deploy/compose/atlas/compose.yaml) persists the installed distribution in a volume, points notifications at `dp-kafka:9092` with embedded Kafka off, and binds the API to loopback. The admin login is installed as a salted SHA-256 hash.
 
