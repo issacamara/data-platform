@@ -157,6 +157,12 @@
 
     - name: Check Airflow and the Spark SSH task
       block:
+        - name: Pull the Airflow image
+          ansible.builtin.command: timeout --kill-after=10s 900s docker compose pull --quiet
+          args:
+            chdir: /opt/platform
+          changed_when: false
+
         - name: Migrate the Airflow database
           ansible.builtin.command: timeout --kill-after=10s 300s docker compose run --rm api db migrate
           args:

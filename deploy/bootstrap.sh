@@ -89,5 +89,5 @@ if [[ ${INSTALL_ATLAS:-false} == true ]]; then
   timeout --kill-after=15s 75m ansible-playbook deploy/ansible/install-atlas.yml
 fi
 if [[ ${INSTALL_AIRFLOW:-false} == true ]]; then
-  timeout --kill-after=15s 20m ansible-playbook deploy/ansible/install-airflow.yml
+  timeout --kill-after=15s 30m ansible-playbook deploy/ansible/install-airflow.yml
 fi
