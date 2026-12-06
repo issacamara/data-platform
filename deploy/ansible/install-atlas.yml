@@ -206,8 +206,11 @@
         - name: Collect Atlas startup evidence
           ansible.builtin.shell: |
             docker compose ps -a --format '{{ "{{.Service}} {{.State}} {{.Status}}" }}'
-            timeout --kill-after=5s 20s docker compose exec -T atlas bash -c \
-              'ls logs | tail -n 8; ps -eo pid,etime,args | grep "[j]ava" | cut -c1-120; tail -n 60 logs/application.log 2>&1 | cut -c1-240'
+            # Read the volume from the host: works while the container restarts.
+            v=$(docker volume ls -q | grep atlas-home | head -n 1)
+            d=$(docker volume inspect -f '{{ "{{.Mountpoint}}" }}' "$v")/logs
+            ls -t "$d" | head -n 6
+            tail -n 60 "$d/application.log" 2>&1 | cut -c1-240
           args:
             chdir: /opt/platform
           register: atlas_evidence
