@@ -37,11 +37,13 @@ def call(method, path, body=None, form=None):
 
 
 def create(path, component):
-    entity = call("POST", path, {"revision": {"version": 0}, "component": component})
-    errors = entity["component"].get("validationErrors")
-    if errors:
-        sys.exit(f"{component.get('name', component.get('type'))} is invalid: {errors}")
-    return entity["id"]
+    return call("POST", path, {"revision": {"version": 0}, "component": component})["id"]
+
+
+def require_valid(kind, ident):
+    component = call("GET", f"/{kind}/{ident}")["component"]
+    if component.get("validationErrors"):
+        sys.exit(f"{component['name']} is invalid: {component['validationErrors']}")
 
 
 def set_state(kind, ident, state):
@@ -88,6 +90,9 @@ create(f"/process-groups/{group}/connections", {
     "destination": {"id": publish, "groupId": group, "type": "PROCESSOR"},
     "selectedRelationships": ["success"],
 })
+# A processor is only valid once its relationships are connected or terminated.
+for ident in (generate, publish):
+    require_valid("processors", ident)
 set_state("processors", publish, "RUNNING")
 set_state("processors", generate, "RUN_ONCE")
 print(f"NiFi flow published marker {marker}")
