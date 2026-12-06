@@ -215,7 +215,7 @@
           ansible.builtin.shell: |
             set -eu
             {{ dc }} airflow db check
-            {{ dc }} airflow jobs check --job-type SchedulerJob --allow-multiple
+            {{ dc }} airflow jobs check --job-type SchedulerJob --allow-multiple --limit 2
             test "$({{ dc }} airflow providers list | grep -cE 'apache-airflow-providers-(ssh|postgres) ')" = 2
           args:
             chdir: /opt/platform
@@ -253,7 +253,7 @@
         - name: Collect Airflow evidence
           ansible.builtin.shell: |
             docker compose ps -a --format '{{ "{{.Service}} {{.State}} {{.Status}}" }}'
-            timeout --kill-after=5s 15s docker compose logs --no-color --tail 40 scheduler api 2>&1 | cut -c1-240
+            timeout --kill-after=5s 15s docker compose logs --no-color --tail 40 scheduler api 2>&1 | grep -v 'Password for user' | cut -c1-240
             echo "--- dags test"
             printf '%s\n%s\n' "$OUT" "$ERR" | tail -n 40 | cut -c1-240
             echo "--- login and migrate"
