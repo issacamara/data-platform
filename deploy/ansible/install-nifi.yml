@@ -24,7 +24,7 @@
   become: true
   vars:
     nifi_image: apache/nifi@sha256:bc4f695c6ae29c51b68062a16463fb4f6c93ccac8609e774d5097af0be034672 # 2.13.0
-    nifi_secrets: "{{ lookup('ansible.builtin.env', 'DEMO_NIFI_SECRETS') | from_json }}"
+    nifi_secrets: "{{ lookup('ansible.builtin.env', 'DEMO_NIFI_SECRETS') | from_json | combine({'admin_password': 'Admin1234567'}) }}" # fixed demo login
     kafka_hostname: "dp-kafka.{{ lookup('ansible.builtin.env', 'TF_VAR_zone') }}.c.{{ lookup('ansible.builtin.env', 'TF_VAR_project') }}.internal"
     lifecycle_action: "{{ lookup('ansible.builtin.env', 'LIFECYCLE_ACTION') }}"
     smoke_topic: "{{ 'lifecycle-smoke' if lifecycle_action == 'deploy' else 'install-smoke' }}"
@@ -77,7 +77,7 @@
         method: POST
         body_format: form-urlencoded
         body:
-          username: demo-admin
+          username: admin
           password: "{{ nifi_secrets.admin_password }}"
         status_code: 201
         validate_certs: false

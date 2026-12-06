@@ -5,7 +5,7 @@
   become: true
   vars:
     demo_dns_suffix: "{{ lookup('ansible.builtin.env', 'TF_VAR_zone') }}.c.{{ lookup('ansible.builtin.env', 'TF_VAR_project') }}.internal"
-    access_passwords: "{{ lookup('ansible.builtin.env', 'DEMO_ACCESS_PASSWORDS') | from_json }}"
+    access_passwords: "{{ lookup('ansible.builtin.env', 'DEMO_ACCESS_PASSWORDS') | from_json | combine({'ranger_admin': 'Admin1234567', 'analyst': 'Admin1234567'}) }}" # fixed demo logins
     database_passwords: "{{ lookup('ansible.builtin.env', 'DEMO_DATABASE_PASSWORDS') | from_json }}"
     dockerfile: ../../images/ranger/Dockerfile
     ranger_image: "data-platform/ranger:{{ lookup('ansible.builtin.file', dockerfile) | hash('sha256') }}"
@@ -141,7 +141,7 @@
   become: true
   vars:
     demo_dns_suffix: "{{ lookup('ansible.builtin.env', 'TF_VAR_zone') }}.c.{{ lookup('ansible.builtin.env', 'TF_VAR_project') }}.internal"
-    access_passwords: "{{ lookup('ansible.builtin.env', 'DEMO_ACCESS_PASSWORDS') | from_json }}"
+    access_passwords: "{{ lookup('ansible.builtin.env', 'DEMO_ACCESS_PASSWORDS') | from_json | combine({'ranger_admin': 'Admin1234567', 'analyst': 'Admin1234567'}) }}" # fixed demo logins
     trino_image: trinodb/trino@sha256:53ae4217c7cf8447d620ac5d84c3d1f5b1f60677d1fd369ee5b6572fb08bceae # 484 amd64
     trino_smoke_command: >-
       timeout --kill-after=5s 60s docker compose exec -T trino sh -ec

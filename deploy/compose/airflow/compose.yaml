@@ -6,6 +6,7 @@ x-runtime: &runtime
     - aflogs:/opt/airflow/logs
     - ./dags:/opt/airflow/dags:ro
     - ./ssh:/opt/airflow/ssh:ro
+    - ./simple_auth_passwords.json:/opt/airflow/simple_auth_passwords.json:ro
 services:
   api:
     <<: *runtime

@@ -4,7 +4,7 @@ services:
     restart: unless-stopped
     ports: ["8443:8443"]
     environment:
-      SINGLE_USER_CREDENTIALS_USERNAME: demo-admin
+      SINGLE_USER_CREDENTIALS_USERNAME: admin
       SINGLE_USER_CREDENTIALS_PASSWORD: ${NIFI_PASSWORD:?required}
       NIFI_SENSITIVE_PROPS_KEY: ${NIFI_KEY:?required}
       NIFI_WEB_PROXY_HOST: ${NIFI_PROXY_HOST:-localhost:8443}
