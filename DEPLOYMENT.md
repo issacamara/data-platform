@@ -204,364 +204,107 @@ The [bootstrap playbook](deploy/ansible/bootstrap.yml) checks the attached disk 
 
 ## 5. Install and check the services
 
+Once the bootstrap workflow is on `main`, install and verify PostgreSQL and Kafka through the existing `demo` approval gate.
+
+```bash
+gh workflow run bootstrap-demo.yml --ref main -f install_core=true
+```
+
+The `demo` environment uses a `DEMO_DATABASE_PASSWORDS` JSON secret with `admin`, `metastore`, `ranger` and `airflow` keys and a `KAFKA_CLUSTER_ID` variable. Keep the secret and cluster ID stable for the lifetime of their data volumes. The [installation playbook](deploy/ansible/install-core.yml) pins the images, verifies each application database login and checks the Kafka installation topic.
+
 Prepare each role's `compose.yaml` and related files under `deploy/compose/<role>/`. Copy the role's files to the corresponding host's `/opt/platform` directory and deploy secrets separately as protected files using Ansible Vault or GitHub environment secrets.
 
 Use the actual GCE VM names (`dp-kafka`, `dp-hive`, and so on). For zonal DNS, use `dp-ROLE.ZONE.c.PROJECT.internal` where a container needs a fully qualified name, or render Compose `extra_hosts` entries from Terraform's `private_ips`. Use the same names in Kafka advertisements and TLS certificates.
 
-Run host commands in `/opt/platform` with Docker privileges. Throughout this section, `dc` means:
+Open a root shell on the host before running these commands. This allows access to the protected `/opt/platform` directory. Throughout this section, `dc` means:
 
 ```bash
 cd /opt/platform
-dc() { sudo docker compose "$@"; }
+dc() { docker compose "$@"; }
 ```
 
 Use named volumes for state, declare them at the top level of each Compose file, and set the image references in each host's `.env` to the selected digest. Mount config files at the image paths named below. Pin images as a compatible set and qualify the set with the smoke tests before using it for a demo.
 
 ### PostgreSQL
 
-Example `deploy/compose/postgres/compose.yaml` for PostgreSQL 16. Mount a root-provisioned password file readable by the image's database user.
-
-```yaml
-services:
-  postgres:
-    image: ${POSTGRES_IMAGE:?select PostgreSQL 16 digest}
-    restart: unless-stopped
-    ports: ["5432:5432"]
-    environment:
-      POSTGRES_PASSWORD_FILE: /run/secrets/pg_admin
-    secrets: [pg_admin]
-    volumes: ["pgdata:/var/lib/postgresql/data"]
-secrets:
-  pg_admin:
-    file: ./pg_admin
-volumes:
-  pgdata: {}
-```
+Copy the [PostgreSQL role files](deploy/compose/postgres/) to the host. Set `POSTGRES_IMAGE` in `.env` and provision `/opt/platform/pg_admin` as a protected file readable by the image's database user.
 
 **Postgres host.** Start the server and provision the three databases. Provide the three application passwords through protected inputs. On repeated runs, this script retains existing roles and databases.
 
 ```bash
 dc up -d
-until dc exec -T postgres pg_isready -U postgres; do sleep 2; done
-```
-
-Save the SQL as `provision.sql` on the Postgres host.
-
-```sql
-\getenv pass APP_PASSWORD
-SELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'app', :'pass')
-WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'app') \gexec
-SELECT format('CREATE DATABASE %I OWNER %I', :'app', :'app')
-WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = :'app') \gexec
+sudo timeout 120s bash -c '
+  until docker compose exec -T postgres pg_isready -h 127.0.0.1 -U postgres; do
+    sleep 2
+  done
+'
 ```
 
 ```bash
-dc cp provision.sql postgres:/tmp/provision.sql
 for app in metastore ranger airflow; do
   password_var="DB_PASSWORD_${app}"
   printf '%s\n' "${!password_var:?missing database password}" |
     dc exec -T postgres sh -ec '
       IFS= read -r APP_PASSWORD
       export APP_PASSWORD
-      exec psql -X -v ON_ERROR_STOP=1 -U postgres -v app="$1" -f /tmp/provision.sql
+      exec psql -X -v ON_ERROR_STOP=1 -U postgres -v app="$1" -f /opt/provision.sql
     ' sh "$app"
 done
 ```
 
 ### Kafka
 
-Use the Apache Kafka image with its KRaft entry point. Generate the cluster ID once with `docker run --rm --entrypoint /opt/kafka/bin/kafka-storage.sh "$KAFKA_IMAGE" random-uuid` and persist it in the role's environment.
-
-```yaml
-services:
-  kafka:
-    image: ${KAFKA_IMAGE:?required}
-    restart: unless-stopped
-    ports: ["9092:9092"]
-    environment:
-      CLUSTER_ID: ${KAFKA_CLUSTER_ID:?required}
-      KAFKA_NODE_ID: 1
-      KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
-      KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093
-      KAFKA_ADVERTISED_LISTENERS: INTERNAL://dp-kafka:9092
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
-      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
-      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
-      KAFKA_LOG_DIRS: /var/lib/kafka/data
-    volumes: ["broker:/var/lib/kafka/data"]
-volumes:
-  broker: {}
-```
+Copy the [Kafka role files](deploy/compose/kafka/) to the host. Generate the KRaft cluster ID once with `docker run --rm --entrypoint /opt/kafka/bin/kafka-storage.sh "$KAFKA_IMAGE" random-uuid`. Persist `KAFKA_CLUSTER_ID` and `KAFKA_IMAGE` in `.env`. Set `KAFKA_HOSTNAME` to the zonal DNS name if clients require it, and use the same hostname in NiFi.
 
 **Kafka host.** Create the installation topic. A producer on the NiFi VM will exercise the advertised listener.
 
 ```bash
 dc up -d
+sudo timeout 120s bash -c '
+  until docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh \
+    --bootstrap-server localhost:9092 --list; do
+    sleep 2
+  done
+'
 dc exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 \
   --create --if-not-exists --topic install-smoke --partitions 1 --replication-factor 1
 ```
 
 ### Ozone
 
-Vendor the [Apache Ozone Compose example](https://github.com/apache/ozone-docker/blob/latest/docker-compose.yaml) at a reviewed commit. Keep the single-node replication setting, initialization markers and service commands. Persist each daemon's entire `/data` directory. On the **runner**, generate a single Compose file with this command (`python3-yaml` supplies PyYAML).
+Dispatch the Ozone install through the `demo` approval gate.
 
 ```bash
-: "${OZONE_COMMIT:?set the reviewed ozone-docker commit SHA}"
-curl -fsSL "https://raw.githubusercontent.com/apache/ozone-docker/$OZONE_COMMIT/docker-compose.yaml" \
-  -o "$RUNNER_TEMP/ozone.yaml"
-python3 - "$RUNNER_TEMP/ozone.yaml" > deploy/compose/ozone/compose.yaml <<'PY'
-import sys, yaml
-source = yaml.safe_load(open(sys.argv[1]))
-services, volumes = {}, {}
-for name in ("scm", "om", "datanode", "s3g"):
-    service = source["services"][name].copy()
-    service["image"] = "${OZONE_IMAGE:?required}"
-    service.pop("ports", None)
-    service["restart"] = "unless-stopped"
-    if name == "s3g":
-        service["ports"] = ["9878:9878"]
-    else:
-        volume = f"{name}-data"
-        volumes[volume] = {}
-        service["volumes"] = [f"{volume}:/data"]
-    services[name] = service
-print(yaml.safe_dump({"services": services, "volumes": volumes}))
-PY
+gh workflow run bootstrap-demo.yml --ref main -f install_ozone=true
 ```
 
-**Ozone host.** Start SCM first, then OM, DataNode and gateway. Wait for one healthy DataNode and for SCM to exit safe mode. Create the S3-visible bucket once. The isolated demo uses Ozone simple mode. Configure a consistent demo S3 client access ID, secret and region for request signing. Network rules restrict gateway access.
+The [Ozone playbook](deploy/ansible/install-ozone.yml) pins Apache Ozone 2.2.2 and deploys the [Ozone Compose role](deploy/compose/ozone/compose.yaml). It starts SCM first, waits for safe mode to end and for a healthy DataNode, then creates the S3-visible `warehouse` bucket if needed. It verifies the gateway by writing, reading and deleting a smoke object. The Compose role is based on the [pinned Apache example](https://github.com/apache/ozone-docker/blob/692de104d843bdd5a6ef4375979d2262932c6eea/docker-compose.yaml).
 
-```bash
-dc up -d scm
-dc up -d om datanode s3g
-dc exec -T scm ozone admin datanode list
-dc exec -T scm ozone admin safemode status
-dc exec -T om ozone sh bucket info /s3v/warehouse ||
-  dc exec -T om ozone sh bucket create /s3v/warehouse
-```
+The isolated demo uses Ozone simple mode with an S3 endpoint at `http://dp-ozone:9878`. Clients sign requests with the `us-east-1` region and demo credentials. Network rules restrict gateway access to the Hive, Spark and Trino hosts.
 
 ### Hive Metastore and Spark with Iceberg
 
-For Hive, extend `apache/hive` with a PostgreSQL JDBC JAR in `/opt/hive/lib`. Include the matching Hadoop S3A connector and AWS SDK dependencies for Hive's Hadoop version. Configure `hive-site.xml` with these properties and mount it under `/opt/hive/conf/`. Render passwords from protected inputs. Configure Hive's Hadoop filesystem alias for the same `s3://` locations that Spark creates.
-
-```properties
-javax.jdo.option.ConnectionURL=jdbc:postgresql://dp-postgres:5432/metastore
-javax.jdo.option.ConnectionDriverName=org.postgresql.Driver
-javax.jdo.option.ConnectionUserName=metastore
-javax.jdo.option.ConnectionPassword=<metastore database password>
-hive.metastore.warehouse.dir=s3://warehouse/
-fs.s3.impl=org.apache.hadoop.fs.s3a.S3AFileSystem
-fs.s3a.endpoint=http://dp-ozone:9878
-fs.s3a.path.style.access=true
-fs.s3a.connection.ssl.enabled=false
-fs.s3a.access.key=<demo S3 access ID>
-fs.s3a.secret.key=<demo S3 secret>
-```
-
-Example Hive service. On a blank database, initialize the schema once and inspect it before starting the service. On subsequent deployments, use `-info` to verify the schema version.
-
-```yaml
-services:
-  hive:
-    image: ${HIVE_IMAGE:?required}
-    restart: unless-stopped
-    environment: {SERVICE_NAME: metastore, DB_DRIVER: postgres, IS_RESUME: "true"}
-    volumes: ["./hive-site.xml:/opt/hive/conf/hive-site.xml:ro"]
-    ports: ["9083:9083"]
-```
+After PostgreSQL and Ozone pass their checks, dispatch the analytics install through the `demo` approval gate.
 
 ```bash
-dc run --rm --entrypoint /opt/hive/bin/schematool hive -dbType postgres -initSchema
-dc run --rm --entrypoint /opt/hive/bin/schematool hive -dbType postgres -info
-dc up -d hive
+gh workflow run bootstrap-demo.yml --ref main -f install_analytics=true
 ```
 
-For Spark, match the Spark minor version and Scala binary version in both Maven coordinates. Example candidate set for Spark 3.5.5 with Scala 2.12 and Iceberg 1.8.1. Fetch the complete runtime dependencies during the image build. Use the resulting image in the Spark Compose service. The job runner can stay idle with `command: ["sleep", "infinity"]`.
+The [analytics playbook](deploy/ansible/install-analytics.yml) builds the [Hive 4.0.0 image](images/hive/Dockerfile) and [Spark 3.5.5 image](images/spark/Dockerfile) on their respective VMs from digest-pinned bases and checksum-verified JARs. Hive 4.0.0 provides the Thrift methods used by Spark's Iceberg client. Hive uses the existing `metastore` role and password in the dedicated `metastore_iceberg` database. The playbook initializes the schema only when PostgreSQL reports an empty database and checks the installed schema before starting Hive.
 
-```dockerfile
-FROM apache/spark:3.5.5
-USER root
-RUN mkdir -p /opt/spark/ivy && chown 185:0 /opt/spark/ivy
-USER 185
-RUN /opt/spark/bin/spark-sql --master 'local[1]' \
-    --conf spark.jars.ivy=/opt/spark/ivy \
-    --packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.8.1,org.apache.iceberg:iceberg-aws-bundle:1.8.1,org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.5 \
-    -e 'SELECT 1'
-```
-
-Mount `spark-defaults.conf` at `/opt/spark/conf/spark-defaults.conf`. Pass `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_REGION=us-east-1` into the Spark container. Set the Ivy directory and packages to the same values used during the build.
-
-```properties
-spark.master local[2]
-spark.jars.ivy /opt/spark/ivy
-spark.jars.packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.8.1,org.apache.iceberg:iceberg-aws-bundle:1.8.1,org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.5
-spark.sql.extensions org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions
-spark.sql.catalog.telecom org.apache.iceberg.spark.SparkCatalog
-spark.sql.catalog.telecom.type hive
-spark.sql.catalog.telecom.uri thrift://dp-hive:9083
-spark.sql.catalog.telecom.warehouse s3://warehouse/
-spark.sql.catalog.telecom.io-impl org.apache.iceberg.aws.s3.S3FileIO
-spark.sql.catalog.telecom.s3.endpoint http://dp-ozone:9878
-spark.sql.catalog.telecom.s3.path-style-access true
-```
-
-Save as `deploy/compose/spark/compose.yaml`.
-
-```yaml
-services:
-  spark:
-    image: ${SPARK_IMAGE:?required}
-    restart: unless-stopped
-    command: ["sleep", "infinity"]
-    env_file: spark.env
-    volumes: ["./spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro"]
-```
-
-**Spark host.** The two independent sessions must return the same marker after restart.
-
-```bash
-dc up -d spark
-dc exec -T spark /opt/spark/bin/spark-sql -e "
-CREATE NAMESPACE IF NOT EXISTS telecom.install;
-CREATE TABLE IF NOT EXISTS telecom.install.allowed USING iceberg AS SELECT 42 AS marker;
-CREATE TABLE IF NOT EXISTS telecom.install.restricted USING iceberg AS SELECT 7 AS marker;"
-dc exec -T spark /opt/spark/bin/spark-sql -e 'SELECT marker FROM telecom.install.allowed'
-```
+Spark uses Iceberg 1.8.1, the Hive Metastore catalog and Ozone S3 storage. The smoke check creates `telecom.install.allowed` with marker `42` and `telecom.install.restricted` with marker `7`. It reads both through Spark SQL, restarts the Spark container, then verifies both markers again in a new session.
 
 ### Ranger and Trino
 
-Build the Ranger Admin image from the Apache release on an amd64 build machine. The release build requires Maven and its supported JDK. Its Docker build files supply the PostgreSQL driver. Replace the sample installation properties with deployment values at runtime. [Apache Ranger Docker build](https://github.com/apache/ranger/blob/release-ranger-2.6.0/dev-support/ranger-docker/README.md)
+After Hive and Spark pass their checks, dispatch the access-control install through the `demo` approval gate.
 
 ```bash
-git clone --depth 1 --branch release-ranger-2.6.0 https://github.com/apache/ranger.git "$RUNNER_TEMP/ranger"
-(
-  cd "$RUNNER_TEMP/ranger"
-  mvn clean package -DskipTests
-  cd dev-support/ranger-docker
-  mkdir -p dist
-  cp ../../target/ranger-*-admin.tar.gz ../../target/version dist/
-  ./download-archives.sh
-  export RANGER_DB_TYPE=postgres
-  docker compose -f docker-compose.ranger-base.yml build
-  docker compose -f docker-compose.ranger.yml -f docker-compose.ranger-postgres.yml build ranger
-  docker tag ranger:latest "ghcr.io/issacamara/data-platform-ranger:${GITHUB_SHA}"
-  docker push "ghcr.io/issacamara/data-platform-ranger:${GITHUB_SHA}"
-)
+gh workflow run bootstrap-demo.yml --ref main -f install_access=true
 ```
 
-Take the release's `scripts/ranger-admin-install-postgres.properties` as `install.properties`. Set `DB_FLAVOR=POSTGRES`, `db_host=dp-postgres`, `db_name=ranger`, `db_user=ranger`, `db_password`, and `SQL_CONNECTOR_JAR=/usr/share/java/postgresql.jar`. Use the release's separate-DBA mode with the database owner provisioned above. Set the initial Admin password and turn off the optional Solr audit destination for this deployment. Mount the rendered properties at the image's actual install path, resolving its Admin symlink first:
+The [access playbook](deploy/ansible/install-access.yml) builds Ranger Admin 2.6.0 from the checksum-verified Apache distribution and deploys digest-pinned Trino 484. Ranger uses the existing PostgreSQL `ranger` database. The `demo` environment uses `DEMO_ACCESS_PASSWORDS` with `ranger_admin`, `ranger_tagsync`, `ranger_usersync`, `ranger_keyadmin`, `analyst` and `trino_shared_secret` keys.
 
-```bash
-sudo docker run --rm --entrypoint sh "$RANGER_IMAGE" -c 'readlink -f "$RANGER_HOME/admin/install.properties"'
-```
-
-In Ranger Compose, name the service `ranger`, publish `6080:6080`, and mount the properties at the returned path. Run the release setup and Admin service (omit the upstream sample-service seeding script). Persist the configured Admin installation or rerun its supported schema/setup checks on container replacement.
-
-```yaml
-services:
-  ranger:
-    image: ${RANGER_IMAGE:?required}
-    restart: unless-stopped
-    ports: ["6080:6080"]
-    volumes:
-      - "./install.properties:${RANGER_INSTALL_PATH:?resolved path}:ro"
-
-    entrypoint: ["/bin/bash", "-ec"]
-    command:
-      - |
-        cd "$${RANGER_HOME}/admin"
-        ./setup.sh
-        ./ews/ranger-admin-services.sh start
-        pid=$$(pgrep -f '[o]rg.apache.ranger.server.tomcat.EmbeddedServer' | head -1)
-        test -n "$$pid"
-        exec tail --pid="$$pid" -f /dev/null
-```
-
-**Ranger host.** Start Admin and register the Trino service. Supply the initial admin credential as `RANGER_PASSWORD`. Through the local Ranger UI, create one allow policy for each row below. The two test tables already exist in Hive Metastore. Grant the Trino service identity permission to download policies in the Ranger service configuration when required by the selected plugin authentication mode.
-
-```bash
-dc up -d ranger
-curl -fsS -u "admin:$RANGER_PASSWORD" http://localhost:6080/service/public/v2/api/servicedef/name/trino >/dev/null
-curl --fail-with-body -u "admin:$RANGER_PASSWORD" -H 'Content-Type: application/json' \
-  -d '{"name":"telecom-trino","type":"trino","configs":{"username":"trino","jdbc.driverClassName":"io.trino.jdbc.TrinoDriver","jdbc.url":"jdbc:trino://dp-trino:8443"}}' \
-  http://localhost:6080/service/public/v2/api/service
-```
-
-| Ranger resource | Recipient | Permission |
-| --- | --- | --- |
-| Query ID `*` | `analyst` | Execute |
-| Trino user `analyst` | `analyst` | Impersonate |
-| Catalog `telecom`, schema `install`, table `allowed`, column `*` | `analyst` | Select |
-
-**Trino host.** Mount the following files into `/etc/trino` in the official Trino image. This example uses Trino 484 configuration names. Keep the image's packaged JVM configuration. Use a stable `node.id` and writable data directory in `node.properties`. Create a demo TLS key pair with a hostname matching the CLI connection, a password file for the analyst, and a shared internal secret. Keep the generated files on the persistent disk. Install `apache2-utils` and `openssl` for these commands.
-
-Copy the packaged `/etc/trino` directory out of the pinned image before adding the configuration files so the image's JVM and node defaults are available.
-
-```bash
-cid=$(sudo docker create "$TRINO_IMAGE")
-mkdir -p etc
-sudo docker cp "$cid:/etc/trino/." etc/
-sudo docker rm "$cid"
-```
-
-```bash
-umask 077
-mkdir -p etc/catalog
-openssl req -x509 -newkey rsa:3072 -nodes -days 90 -subj '/CN=dp-trino' \
-  -addext 'subjectAltName=DNS:dp-trino,DNS:localhost' -keyout etc/server.key -out etc/server.crt
-cat etc/server.key etc/server.crt > etc/server.pem
-htpasswd -B -C 10 -c etc/password.db analyst
-openssl rand -hex 32 > etc/internal.secret
-```
-
-| File | Contents or settings |
-| --- | --- |
-| `config.properties` | One setting per line: `coordinator=true`, `node-scheduler.include-coordinator=true`, `discovery.uri=http://localhost:8080`, `http-server.https.enabled=true`, `http-server.https.port=8443`, `http-server.https.keystore.path=/etc/trino/server.pem`, `http-server.authentication.type=PASSWORD`, `internal-communication.shared-secret=<contents of internal.secret>` |
-| `password-authenticator.properties` | `password-authenticator.name=file` and `file.password-file=/etc/trino/password.db` |
-| `access-control.properties` | `access-control.name=ranger`, `ranger.service.name=telecom-trino`, `ranger.plugin.config.resource=/etc/trino/ranger-trino-security.xml` |
-| `catalog/telecom.properties` | `connector.name=iceberg`, `iceberg.catalog.type=hive_metastore`, `hive.metastore.uri=thrift://dp-hive:9083`, `fs.s3.enabled=true`, `s3.endpoint=http://dp-ozone:9878`, `s3.region=us-east-1`, `s3.path-style-access=true`, `s3.aws-access-key=<demo access ID>`, `s3.aws-secret-key=<demo secret>` |
-
-Save as `deploy/compose/trino/compose.yaml`. 
-
-```yaml
-services:
-  trino:
-    image: ${TRINO_IMAGE:?required}
-    restart: unless-stopped
-    ports: ["8443:8443"]
-    volumes:
-      - ./etc:/etc/trino:ro
-      - trino-data:/data/trino
-volumes:
-  trino-data: {}
-```
-
-Save this as `etc/ranger-trino-security.xml`. Give the service UID read access to the mounted configs and secret files. Publish only the HTTPS listener on the host.
-
-```xml
-<configuration>
-  <property>
-    <name>ranger.plugin.trino.policy.rest.url</name>
-    <value>http://dp-ranger:6080</value>
-  </property>
-</configuration>
-```
-
-```bash
-dc up -d trino
-# Run with the Trino CLI and the generated certificate on the same host.
-# The CLI prompts for the analyst password on each invocation.
-trino --server https://localhost:8443 --truststore-path etc/server.crt \
-  --user analyst --password --execute 'SELECT marker FROM telecom.install.allowed'
-trino --server https://localhost:8443 --truststore-path etc/server.crt \
-  --user analyst --password --execute 'SELECT marker FROM telecom.install.restricted'
-```
-
-Expect `42` from the first query and an explicit access-denied error from the second. A TLS or connection failure fails the installation check. [Trino Ranger configuration](https://trino.io/docs/current/security/ranger-access-control.html)
+Ranger registers `telecom-trino` and lets the analyst execute queries and select from `telecom.install.allowed`. A separate policy explicitly denies selection from `telecom.install.restricted`. Trino publishes HTTPS on port 8443 and uses the Hive catalog and Ozone warehouse. The smoke test expects marker `42` through authenticated Trino SQL and an explicit access denial on the restricted table.
 
 ### NiFi
 
@@ -594,7 +337,7 @@ volumes:
   database: {}
 ```
 
-**NiFi host.** `dc up -d nifi`. From an authorized SSH client with the jump configuration from step 4, forward the UI. Sign in, add a stopped `GenerateFlowFile → PublishKafka` flow, set its broker to `dp-kafka:9092` and topic to `install-smoke`, then run the generator once. For NiFi releases using Kafka controller services, configure the broker on the controller service and enable it first.
+**NiFi host.** `dc up -d nifi`. From an authorized SSH client with the jump configuration from step 4, forward the UI. Sign in, add a stopped `GenerateFlowFile → PublishKafka` flow, set its broker to `dp-kafka:9092` (or the configured Kafka hostname and port), set its topic to `install-smoke`, then run the generator once. For NiFi releases using Kafka controller services, configure the broker on the controller service and enable it first.
 
 ```bash
 ssh -N -L 8443:localhost:8443 "$(jq -r .nifi "$RUNNER_TEMP/ips.json")"
@@ -647,7 +390,7 @@ volumes:
   atlas-home: {}
 ```
 
-Set `atlas.kafka.bootstrap.servers=dp-kafka:9092` and `atlas.notification.embedded=false` in `conf/atlas-application.properties`. Keep the remaining packaged settings. For a single Kafka broker, create the required notification topics with replication factor one. On the **Kafka host**:
+Set `atlas.kafka.bootstrap.servers=dp-kafka:9092` (or the configured Kafka hostname and port) and `atlas.notification.embedded=false` in `conf/atlas-application.properties`. Keep the remaining packaged settings. For a single Kafka broker, create the required notification topics with replication factor one. On the **Kafka host**:
 
 ```bash
 for topic in ATLAS_HOOK ATLAS_ENTITIES; do

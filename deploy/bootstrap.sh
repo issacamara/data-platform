@@ -3,6 +3,15 @@ set -euo pipefail
 
 : "${RUNNER_TEMP:?}" "${GITHUB_RUN_ID:?}" "${GITHUB_RUN_ATTEMPT:?}"
 : "${TF_STATE_BUCKET:?}" "${TF_VAR_project:?}" "${TF_VAR_zone:?}" "${SSH_PRIVATE_KEY:?}"
+if [[ ${INSTALL_CORE:-false} == true ]]; then
+  : "${KAFKA_CLUSTER_ID:?}" "${DEMO_DATABASE_PASSWORDS:?}"
+fi
+if [[ ${INSTALL_ANALYTICS:-false} == true ]]; then
+  : "${DEMO_DATABASE_PASSWORDS:?}"
+fi
+if [[ ${INSTALL_ACCESS:-false} == true ]]; then
+  : "${DEMO_DATABASE_PASSWORDS:?}" "${DEMO_ACCESS_PASSWORDS:?}"
+fi
 umask 077
 ssh_dir=$(mktemp -d "$RUNNER_TEMP/demo-ssh.XXXXXX")
 printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
@@ -55,3 +64,15 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 ansible-playbook deploy/ansible/bootstrap.yml
+if [[ ${INSTALL_CORE:-false} == true ]]; then
+  timeout --kill-after=15s 15m ansible-playbook deploy/ansible/install-core.yml
+fi
+if [[ ${INSTALL_OZONE:-false} == true ]]; then
+  timeout --kill-after=15s 12m ansible-playbook deploy/ansible/install-ozone.yml
+fi
+if [[ ${INSTALL_ANALYTICS:-false} == true ]]; then
+  timeout --kill-after=15s 25m ansible-playbook deploy/ansible/install-analytics.yml
+fi
+if [[ ${INSTALL_ACCESS:-false} == true ]]; then
+  timeout --kill-after=15s 20m ansible-playbook deploy/ansible/install-access.yml
+fi

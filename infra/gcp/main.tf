@@ -59,6 +59,13 @@ resource "google_compute_instance" "vm" {
   machine_type = each.value
   tags         = ["dp-host", "dp-${each.key}"]
   metadata     = { ssh-keys = "deploy:${var.public_key}", block-project-ssh-keys = "TRUE" }
+  scheduling {
+    provisioning_model          = "SPOT"
+    preemptible                 = true
+    automatic_restart           = false
+    on_host_maintenance         = "TERMINATE"
+    instance_termination_action = "STOP"
+  }
   boot_disk {
     initialize_params {
       image = var.image

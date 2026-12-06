@@ -2,6 +2,23 @@ name: Bootstrap demo hosts
 
 on:
   workflow_dispatch:
+    inputs:
+      install_core:
+        description: Install and verify PostgreSQL and Kafka after bootstrap
+        type: boolean
+        default: false
+      install_ozone:
+        description: Install and verify Ozone after bootstrap
+        type: boolean
+        default: false
+      install_analytics:
+        description: Install Hive Metastore and verify Spark with Iceberg
+        type: boolean
+        default: false
+      install_access:
+        description: Install Ranger and verify Trino access policies
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -14,7 +31,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: demo
-    timeout-minutes: 30
+    timeout-minutes: 80
     permissions:
       contents: read
       id-token: write
@@ -39,4 +56,11 @@ jobs:
           TF_VAR_project: ${{ vars.GCP_PROJECT }}
           TF_VAR_zone: ${{ vars.GCP_ZONE }}
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          INSTALL_CORE: ${{ inputs.install_core }}
+          INSTALL_OZONE: ${{ inputs.install_ozone }}
+          INSTALL_ANALYTICS: ${{ inputs.install_analytics }}
+          INSTALL_ACCESS: ${{ inputs.install_access }}
+          KAFKA_CLUSTER_ID: ${{ vars.KAFKA_CLUSTER_ID }}
+          DEMO_DATABASE_PASSWORDS: ${{ (inputs.install_core || inputs.install_analytics || inputs.install_access) && secrets.DEMO_DATABASE_PASSWORDS || '' }}
+          DEMO_ACCESS_PASSWORDS: ${{ inputs.install_access && secrets.DEMO_ACCESS_PASSWORDS || '' }}
         run: bash deploy/bootstrap.sh
