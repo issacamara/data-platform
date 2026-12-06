@@ -145,7 +145,7 @@
       ansible.builtin.copy:
         content: '{"admin": "Admin1234567"}'
         dest: /opt/platform/simple_auth_passwords.json
-        mode: '0644'
+        mode: '0666' # the auth manager opens this file for append as the container user
 
     - name: Write the protected Airflow environment
       ansible.builtin.copy:
