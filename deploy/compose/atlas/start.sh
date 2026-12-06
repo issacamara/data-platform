@@ -15,6 +15,10 @@ set_prop atlas.notification.create.topics false
 set_prop atlas.server.bind.address 0.0.0.0
 set_prop atlas.kafka.bootstrap.servers "$ATLAS_KAFKA_BOOTSTRAP"
 
+# shortcut: runtime fix; move to the Dockerfile at the next image rebuild.
+# log4j-over-slf4j plus the log4j binding makes SLF4J abort the JVM at launch.
+find /opt/atlas -name 'log4j-over-slf4j*.jar' -delete
+
 python3 bin/atlas_start.py
 pid=$(cat logs/atlas.pid)
 if ! kill -0 "$pid" 2>/dev/null; then
