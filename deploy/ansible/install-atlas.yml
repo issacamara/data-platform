@@ -210,7 +210,10 @@
             v=$(docker volume ls -q | grep atlas-home | head -n 1)
             d=$(docker volume inspect -f '{{ "{{.Mountpoint}}" }}' "$v")/logs
             ls -t "$d" | head -n 6
-            tail -n 60 "$d/application.log" 2>&1 | cut -c1-240
+            # The JVM dies before application.log exists; its stderr and stdout name the reason.
+            for f in $(ls -t "$d"/atlas.*.err "$d"/atlas.*.out 2>/dev/null | head -n 4); do
+              echo "== $f"; tail -n 25 "$f" | cut -c1-240
+            done
           args:
             chdir: /opt/platform
           register: atlas_evidence
