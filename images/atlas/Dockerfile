@@ -10,17 +10,17 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 ENV MAVEN_OPTS="-Xms2g -Xmx2g"
-RUN mvn -B -ntp -T 1 -DskipTests -DskipITs -Drat.skip=true -Pdist,embedded-hbase-solr clean package
+# Keep only the extracted distribution; the Maven cache and sources would fill the 30 GiB data disk.
+RUN mvn -B -ntp -T 1 -DskipTests -DskipITs -Drat.skip=true -Pdist,embedded-hbase-solr clean package \
+    && mkdir /out \
+    && tar -xzf distro/target/apache-atlas-2.4.0-server.tar.gz --strip-components=1 -C /out \
+    && cd / && rm -rf /src /root/.m2 /tmp/atlas-src.tar.gz
 
 FROM eclipse-temurin@sha256:1875de38138b685e8fb03963db7a4bb1427c397c6eeb46f87e9e68ef427fa1b7
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 python-is-python3 procps hostname lsof curl \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --user-group --shell /bin/bash atlas
-COPY --from=build /src/distro/target/apache-atlas-2.4.0-server.tar.gz /tmp/atlas.tgz
-RUN mkdir -p /opt/atlas \
-    && tar -xzf /tmp/atlas.tgz --strip-components=1 -C /opt/atlas \
-    && rm /tmp/atlas.tgz \
-    && chown -R atlas:atlas /opt/atlas
+COPY --from=build --chown=atlas:atlas /out /opt/atlas
 USER atlas
 WORKDIR /opt/atlas

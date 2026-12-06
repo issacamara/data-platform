@@ -63,6 +63,10 @@
             update_cache: true
             cache_valid_time: 3600
 
+        - name: Drop stale build layers so the data disk has room
+          ansible.builtin.shell: docker builder prune --all --force && docker image prune --force
+          changed_when: true
+
         - name: Build the Atlas image
           ansible.builtin.command:
             cmd: "timeout --kill-after=10s 40m docker buildx build --load --progress=plain --tag {{ image_tag }} -"
