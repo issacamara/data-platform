@@ -170,13 +170,13 @@
               - --kill-after=5s
               - 60s
               - docker
-              - compose
               - run
               - --rm
-              - --no-TTY
+              - --env-file
+              - /opt/platform/airflow.env
               - --entrypoint
               - python
-              - api
+              - "{{ airflow_image }}"
               - -c
               - |
                 import os, sqlalchemy as sa
@@ -188,7 +188,7 @@
           changed_when: false
 
         - name: Migrate the Airflow database
-          ansible.builtin.command: timeout --kill-after=10s 600s docker compose run --rm --no-TTY -e PYTHONUNBUFFERED=1 api db migrate
+          ansible.builtin.command: timeout --kill-after=10s 600s docker run --rm --env-file /opt/platform/airflow.env -e PYTHONUNBUFFERED=1 {{ airflow_image }} db migrate
           register: airflow_migrate
           args:
             chdir: /opt/platform
