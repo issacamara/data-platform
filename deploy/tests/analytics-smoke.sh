@@ -97,4 +97,3 @@ dc spark exec -T --interactive=false spark /opt/spark/bin/spark-sql -S -e "
   $marker_query;" | grep -Fx '42:7'
 dc spark restart --timeout 15 spark
 dc spark exec -T --interactive=false spark /opt/spark/bin/spark-sql -S -e "$marker_query;" | grep -Fx '42:7'
-dc spark exec -T --interactive=false spark /opt/spark/bin/spark-submit /opt/spark/jobs/smoke_iceberg.py | grep -Fx 'markers=42:7'

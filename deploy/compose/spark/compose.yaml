@@ -12,4 +12,3 @@ services:
       AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
     volumes:
       - ./spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro
-      - ./jobs:/opt/spark/jobs:ro
