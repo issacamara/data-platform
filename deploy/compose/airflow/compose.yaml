@@ -1,0 +1,21 @@
+x-runtime: &runtime
+  image: ${AIRFLOW_IMAGE:?required}
+  env_file: airflow.env
+  restart: unless-stopped
+  volumes:
+    - aflogs:/opt/airflow/logs
+    - ./dags:/opt/airflow/dags:ro
+    - ./ssh:/opt/airflow/ssh:ro
+services:
+  api:
+    <<: *runtime
+    command: api-server
+    ports: ["127.0.0.1:8080:8080"]
+  scheduler:
+    <<: *runtime
+    command: scheduler
+  processor:
+    <<: *runtime
+    command: dag-processor
+volumes:
+  aflogs: {}
