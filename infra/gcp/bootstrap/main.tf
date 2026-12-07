@@ -6,6 +6,8 @@
 #   terraform import google_iam_workload_identity_pool.github projects/PROJECT/locations/global/workloadIdentityPools/dp-github
 #   terraform import google_iam_workload_identity_pool_provider.github projects/PROJECT/locations/global/workloadIdentityPools/dp-github/providers/github
 #   terraform import google_service_account.deploy projects/PROJECT/serviceAccounts/dp-github-deploy@PROJECT.iam.gserviceaccount.com
+#   terraform import google_project_iam_custom_role.lifecycle projects/PROJECT/roles/dpDemoInstanceLifecycle
+#   terraform import google_project_iam_member.lifecycle "PROJECT projects/PROJECT/roles/dpDemoInstanceLifecycle serviceAccount:dp-github-deploy@PROJECT.iam.gserviceaccount.com OnlyTenDemoVMs"
 terraform {
   required_version = ">= 1.10"
   required_providers {
@@ -53,7 +55,7 @@ resource "google_iam_workload_identity_pool_provider" "github" {
   }
 }
 
-# Deploy identity; its custom lifecycle role (dpDemoInstanceLifecycle) is managed outside this file.
+# Deploy identity. Its lifecycle role is limited to the ten demo VMs by an IAM condition.
 resource "google_service_account" "deploy" {
   account_id   = "dp-github-deploy"
   display_name = "Data platform deployment"
@@ -62,6 +64,24 @@ resource "google_service_account_iam_member" "deploy_github" {
   service_account_id = google_service_account.deploy.name
   role               = "roles/iam.workloadIdentityUser"
   member             = "principal://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/subject/${var.deploy_subject}"
+}
+locals {
+  demo_vms = ["airflow", "atlas", "hive", "kafka", "nifi", "ozone", "postgres", "ranger", "spark", "trino"]
+}
+resource "google_project_iam_custom_role" "lifecycle" {
+  role_id     = "dpDemoInstanceLifecycle"
+  title       = "Demo VM lifecycle"
+  permissions = ["compute.instances.get", "compute.instances.start", "compute.instances.stop"]
+}
+resource "google_project_iam_member" "lifecycle" {
+  project = var.project
+  role    = google_project_iam_custom_role.lifecycle.id
+  member  = "serviceAccount:${google_service_account.deploy.email}"
+  condition {
+    title       = "OnlyTenDemoVMs"
+    description = "Limit GitHub VM lifecycle access to the ten demo VM names in europe-west1-b"
+    expression  = "resource.type == 'compute.googleapis.com/Instance' && resource.name in [${join(", ", [for v in local.demo_vms : "\"projects/${var.project}/zones/europe-west1-b/instances/dp-${v}\""])}]"
+  }
 }
 # A data product's release workflow opens IAP tunnels to the demo VMs.
 resource "google_project_iam_member" "deploy_iap" {
