@@ -3,6 +3,9 @@
 # Already created by hand? imports.tf adopts them on the first apply; review the plan before applying.
 terraform {
   required_version = ">= 1.10"
+  backend "gcs" {
+    prefix = "platform/bootstrap"
+  }
   required_providers {
     google = { source = "hashicorp/google", version = "~> 7.0" }
   }
