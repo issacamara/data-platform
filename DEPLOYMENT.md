@@ -32,7 +32,7 @@ gh workflow run runner-tools.yml --repo issacamara/data-platform
 gh run list --repo issacamara/data-platform --workflow runner-tools.yml --limit 1
 ```
 
-The GitHub `demo` environment requires owner approval. Its Workload Identity Federation provider checks the immutable repository and owner IDs, the `main` branch, and the immutable subject for the `demo` environment. The state bucket is `gs://lakehouse-data-platform-tfstate-370806528729` in `europe-west1`. Terraform's GCS backend locks state automatically.
+The GitHub `demo` environment requires owner approval. Its Workload Identity Federation provider checks the immutable owner ID and the `main` branch. The state bucket is `gs://lakehouse-data-platform-tfstate-370806528729` in `europe-west1`. Terraform's GCS backend locks state automatically.
 
 The GitHub lifecycle service account can access the state bucket and inspect, start, and stop the ten named demo VMs in `europe-west1-b`. Step 3 uses the separate account configured as `GCP_TERRAFORM_SERVICE_ACCOUNT`, with the existing workload identity provider and access to the state bucket. Its custom Compute role is defined in `infra/gcp/iam/terraform-provisioner.yaml`. Temporary firewall changes and destroy need separate authorization.
 
@@ -401,4 +401,8 @@ A successful `start` verifies Spark and Trino can read marker `42`, Ranger expli
 
 The VMs have no public access. In Cloud Shell, clone this repo once and add `bash ~/data-platform/deploy/cloudshell/tunnels.sh` to `~/.bashrc`. Every new Cloud Shell then opens an IAP tunnel to each service. The script prints the Web Preview ports for each UI. Your account needs `roles/iap.tunnelResourceAccessor` and `roles/compute.viewer`.
 
-To create the destroy identity from code, apply [infra/gcp/bootstrap](infra/gcp/bootstrap/main.tf) once with owner credentials, passing `project`, `state_bucket` and `workload_identity_member`. Then set `GCP_DESTROY_SERVICE_ACCOUNT` to its `destroy_service_account` output.
+### Trust model
+
+The `github` provider in pool `dp-github` admits any repo of GitHub owner `7272287` running on `main`. It grants no access by itself. A repo can use a service account only if that account has a `roles/iam.workloadIdentityUser` binding for the repo's immutable subject. This repo binds the `demo` environment subject of data-platform on `dp-github-deploy`; each data product adds its own binding outside this repo. `dp-github-deploy` also holds `roles/iap.tunnelResourceAccessor` and `roles/compute.viewer` so release workflows can open IAP tunnels to the demo VMs. The provider, pool and deploy identity are defined in [infra/gcp/bootstrap](infra/gcp/bootstrap/main.tf).
+
+To create the destroy identity from code, apply [infra/gcp/bootstrap](infra/gcp/bootstrap/main.tf) once with owner credentials, passing `project`, `state_bucket` and `workload_identity_member`. `imports.tf` there adopts the existing identities on the first apply, so read the plan before applying. Then set `GCP_DESTROY_SERVICE_ACCOUNT` to its `destroy_service_account` output.

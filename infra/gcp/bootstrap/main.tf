@@ -1,8 +1,6 @@
 # One-time identity setup for the destroy workflow. Apply with owner credentials, not from CI:
 # the demo stack in ../ is destroyed by this identity, so it cannot live there.
-# Already created by hand? Import the role and service account first:
-#   terraform import google_project_iam_custom_role.destroyer projects/PROJECT/roles/demoTerraformDestroyer
-#   terraform import google_service_account.destroyer projects/PROJECT/serviceAccounts/dp-github-destroy@PROJECT.iam.gserviceaccount.com
+# Already created by hand? imports.tf adopts them on the first apply; review the plan before applying.
 terraform {
   required_version = ">= 1.10"
   required_providers {
@@ -16,13 +14,80 @@ variable "workload_identity_member" {
   description = "principalSet that GitHub signs in as; copy it from the bootstrap service account's IAM policy"
 }
 
+variable "github_owner_id" {
+  type        = string
+  default     = "7272287"
+  description = "Immutable GitHub owner ID whose repos the provider admits"
+}
+variable "deploy_subject" {
+  type        = string
+  default     = "repo:issacamara@7272287/data-platform@1484148152:environment:demo"
+  description = "Immutable subject of the data-platform demo environment, bound on dp-github-deploy"
+}
+
 provider "google" {
   project = var.project
+}
+
+# Admits any repo of the owner on main. Access comes only from each service account's
+# roles/iam.workloadIdentityUser binding; data products add theirs outside this repo.
+resource "google_iam_workload_identity_pool" "github" {
+  workload_identity_pool_id = "dp-github"
+  display_name              = "Data platform GitHub Actions"
+}
+resource "google_iam_workload_identity_pool_provider" "github" {
+  workload_identity_pool_id          = google_iam_workload_identity_pool.github.workload_identity_pool_id
+  workload_identity_pool_provider_id = "github"
+  attribute_condition                = "assertion.repository_owner_id=='${var.github_owner_id}' && assertion.ref=='refs/heads/main'"
+  attribute_mapping = {
+    "google.subject"          = "assertion.sub"
+    "attribute.repository_id" = "assertion.repository_id"
+  }
+  oidc {
+    issuer_uri = "https://token.actions.githubusercontent.com"
+  }
+}
+
+# Deploy identity. Its lifecycle role is limited to the ten demo VMs by an IAM condition.
+resource "google_service_account" "deploy" {
+  account_id   = "dp-github-deploy"
+  display_name = "Data platform deployment"
+}
+resource "google_service_account_iam_member" "deploy_github" {
+  service_account_id = google_service_account.deploy.name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principal://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/subject/${var.deploy_subject}"
+}
+locals {
+  demo_vms = ["airflow", "atlas", "hive", "kafka", "nifi", "ozone", "postgres", "ranger", "spark", "trino"]
+}
+resource "google_project_iam_custom_role" "lifecycle" {
+  role_id     = "dpDemoInstanceLifecycle"
+  title       = "Demo VM lifecycle"
+  permissions = ["compute.instances.get", "compute.instances.start", "compute.instances.stop"]
+}
+resource "google_project_iam_member" "lifecycle" {
+  project = var.project
+  role    = google_project_iam_custom_role.lifecycle.id
+  member  = "serviceAccount:${google_service_account.deploy.email}"
+  condition {
+    title       = "OnlyTenDemoVMs"
+    description = "Limit GitHub VM lifecycle access to the ten demo VM names in europe-west1-b"
+    expression  = "resource.type == 'compute.googleapis.com/Instance' && resource.name in [${join(", ", [for v in local.demo_vms : "\"projects/${var.project}/zones/europe-west1-b/instances/dp-${v}\""])}]"
+  }
+}
+# A data product's release workflow opens IAP tunnels to the demo VMs.
+resource "google_project_iam_member" "deploy_iap" {
+  for_each = toset(["roles/iap.tunnelResourceAccessor", "roles/compute.viewer"])
+  project  = var.project
+  role     = each.value
+  member   = "serviceAccount:${google_service_account.deploy.email}"
 }
 
 resource "google_project_iam_custom_role" "destroyer" {
   role_id     = "demoTerraformDestroyer"
   title       = "Demo Terraform Destroyer"
+  description = "Read and delete the demo Terraform resources and remove stale runner firewall rules."
   permissions = yamldecode(file("${path.module}/../iam/terraform-destroyer.yaml")).includedPermissions
 }
 resource "google_service_account" "destroyer" {
@@ -44,6 +109,61 @@ resource "google_service_account_iam_member" "github" {
   role               = "roles/iam.workloadIdentityUser"
   member             = var.workload_identity_member
 }
+# The other two demo identities: Terraform provisioning and the runner firewall bootstrap.
+locals {
+  provisioner_role = yamldecode(file("${path.module}/../iam/terraform-provisioner.yaml"))
+  bootstrap_role   = yamldecode(file("${path.module}/../iam/bootstrap-firewall.yaml"))
+}
+resource "google_project_iam_custom_role" "provisioner" {
+  role_id     = "dpDemoTerraformProvisioner"
+  title       = local.provisioner_role.title
+  description = local.provisioner_role.description
+  permissions = local.provisioner_role.includedPermissions
+}
+resource "google_project_iam_custom_role" "bootstrap" {
+  role_id     = "DemoBootstrapFirewall"
+  title       = local.bootstrap_role.title
+  description = local.bootstrap_role.description
+  permissions = local.bootstrap_role.includedPermissions
+}
+resource "google_service_account" "provision" {
+  account_id   = "dp-github-provision"
+  display_name = "GitHub demo Terraform provisioning"
+  description  = "Federated identity for Terraform planning and provisioning in GitHub Actions"
+}
+resource "google_service_account" "bootstrap" {
+  account_id   = "dp-github-bootstrap"
+  display_name = "GitHub demo bootstrap"
+}
+resource "google_project_iam_member" "provision" {
+  project = var.project
+  role    = google_project_iam_custom_role.provisioner.id
+  member  = "serviceAccount:${google_service_account.provision.email}"
+}
+resource "google_project_iam_member" "bootstrap" {
+  project = var.project
+  role    = google_project_iam_custom_role.bootstrap.id
+  member  = "serviceAccount:${google_service_account.bootstrap.email}"
+}
+resource "google_service_account_iam_member" "demo_github" {
+  for_each           = { provision = google_service_account.provision.name, bootstrap = google_service_account.bootstrap.name }
+  service_account_id = each.value
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principal://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/subject/${var.deploy_subject}"
+}
+
+# State bucket access for the identities besides the destroyer (above).
+resource "google_storage_bucket_iam_member" "state_others" {
+  for_each = {
+    deploy    = { email = google_service_account.deploy.email, role = "roles/storage.objectAdmin" }
+    provision = { email = google_service_account.provision.email, role = "roles/storage.objectAdmin" }
+    bootstrap = { email = google_service_account.bootstrap.email, role = "roles/storage.objectViewer" }
+  }
+  bucket = var.state_bucket
+  role   = each.value.role
+  member = "serviceAccount:${each.value.email}"
+}
+
 output "destroy_service_account" {
   value = google_service_account.destroyer.email
 }
