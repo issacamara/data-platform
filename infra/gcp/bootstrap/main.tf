@@ -3,6 +3,9 @@
 # Already created by hand? Import the role and service account first:
 #   terraform import google_project_iam_custom_role.destroyer projects/PROJECT/roles/demoTerraformDestroyer
 #   terraform import google_service_account.destroyer projects/PROJECT/serviceAccounts/dp-github-destroy@PROJECT.iam.gserviceaccount.com
+#   terraform import google_iam_workload_identity_pool.github projects/PROJECT/locations/global/workloadIdentityPools/dp-github
+#   terraform import google_iam_workload_identity_pool_provider.github projects/PROJECT/locations/global/workloadIdentityPools/dp-github/providers/github
+#   terraform import google_service_account.deploy projects/PROJECT/serviceAccounts/dp-github-deploy@PROJECT.iam.gserviceaccount.com
 terraform {
   required_version = ">= 1.10"
   required_providers {
@@ -16,13 +19,62 @@ variable "workload_identity_member" {
   description = "principalSet that GitHub signs in as; copy it from the bootstrap service account's IAM policy"
 }
 
+variable "github_owner_id" {
+  type        = string
+  default     = "7272287"
+  description = "Immutable GitHub owner ID whose repos the provider admits"
+}
+variable "deploy_subject" {
+  type        = string
+  default     = "repo:issacamara@7272287/data-platform@1484148152:environment:demo"
+  description = "Immutable subject of the data-platform demo environment, bound on dp-github-deploy"
+}
+
 provider "google" {
   project = var.project
+}
+
+# Admits any repo of the owner on main. Access comes only from each service account's
+# roles/iam.workloadIdentityUser binding; data products add theirs outside this repo.
+resource "google_iam_workload_identity_pool" "github" {
+  workload_identity_pool_id = "dp-github"
+  display_name              = "Data platform GitHub Actions"
+}
+resource "google_iam_workload_identity_pool_provider" "github" {
+  workload_identity_pool_id          = google_iam_workload_identity_pool.github.workload_identity_pool_id
+  workload_identity_pool_provider_id = "github"
+  attribute_condition                = "assertion.repository_owner_id=='${var.github_owner_id}' && assertion.ref=='refs/heads/main'"
+  attribute_mapping = {
+    "google.subject"          = "assertion.sub"
+    "attribute.repository_id" = "assertion.repository_id"
+  }
+  oidc {
+    issuer_uri = "https://token.actions.githubusercontent.com"
+  }
+}
+
+# Deploy identity; its custom lifecycle role (dpDemoInstanceLifecycle) is managed outside this file.
+resource "google_service_account" "deploy" {
+  account_id   = "dp-github-deploy"
+  display_name = "Data platform deployment"
+}
+resource "google_service_account_iam_member" "deploy_github" {
+  service_account_id = google_service_account.deploy.name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principal://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/subject/${var.deploy_subject}"
+}
+# A data product's release workflow opens IAP tunnels to the demo VMs.
+resource "google_project_iam_member" "deploy_iap" {
+  for_each = toset(["roles/iap.tunnelResourceAccessor", "roles/compute.viewer"])
+  project  = var.project
+  role     = each.value
+  member   = "serviceAccount:${google_service_account.deploy.email}"
 }
 
 resource "google_project_iam_custom_role" "destroyer" {
   role_id     = "demoTerraformDestroyer"
   title       = "Demo Terraform Destroyer"
+  description = "Read and delete the demo Terraform resources and remove stale runner firewall rules."
   permissions = yamldecode(file("${path.module}/../iam/terraform-destroyer.yaml")).includedPermissions
 }
 resource "google_service_account" "destroyer" {
