@@ -1,13 +1,6 @@
 # One-time identity setup for the destroy workflow. Apply with owner credentials, not from CI:
 # the demo stack in ../ is destroyed by this identity, so it cannot live there.
-# Already created by hand? Import the role and service account first:
-#   terraform import google_project_iam_custom_role.destroyer projects/PROJECT/roles/demoTerraformDestroyer
-#   terraform import google_service_account.destroyer projects/PROJECT/serviceAccounts/dp-github-destroy@PROJECT.iam.gserviceaccount.com
-#   terraform import google_iam_workload_identity_pool.github projects/PROJECT/locations/global/workloadIdentityPools/dp-github
-#   terraform import google_iam_workload_identity_pool_provider.github projects/PROJECT/locations/global/workloadIdentityPools/dp-github/providers/github
-#   terraform import google_service_account.deploy projects/PROJECT/serviceAccounts/dp-github-deploy@PROJECT.iam.gserviceaccount.com
-#   terraform import google_project_iam_custom_role.lifecycle projects/PROJECT/roles/dpDemoInstanceLifecycle
-#   terraform import google_project_iam_member.lifecycle "PROJECT projects/PROJECT/roles/dpDemoInstanceLifecycle serviceAccount:dp-github-deploy@PROJECT.iam.gserviceaccount.com OnlyTenDemoVMs"
+# Already created by hand? imports.tf adopts them on the first apply; review the plan before applying.
 terraform {
   required_version = ">= 1.10"
   required_providers {
@@ -116,6 +109,61 @@ resource "google_service_account_iam_member" "github" {
   role               = "roles/iam.workloadIdentityUser"
   member             = var.workload_identity_member
 }
+# The other two demo identities: Terraform provisioning and the runner firewall bootstrap.
+locals {
+  provisioner_role = yamldecode(file("${path.module}/../iam/terraform-provisioner.yaml"))
+  bootstrap_role   = yamldecode(file("${path.module}/../iam/bootstrap-firewall.yaml"))
+}
+resource "google_project_iam_custom_role" "provisioner" {
+  role_id     = "dpDemoTerraformProvisioner"
+  title       = local.provisioner_role.title
+  description = local.provisioner_role.description
+  permissions = local.provisioner_role.includedPermissions
+}
+resource "google_project_iam_custom_role" "bootstrap" {
+  role_id     = "DemoBootstrapFirewall"
+  title       = local.bootstrap_role.title
+  description = local.bootstrap_role.description
+  permissions = local.bootstrap_role.includedPermissions
+}
+resource "google_service_account" "provision" {
+  account_id   = "dp-github-provision"
+  display_name = "GitHub demo Terraform provisioning"
+  description  = "Federated identity for Terraform planning and provisioning in GitHub Actions"
+}
+resource "google_service_account" "bootstrap" {
+  account_id   = "dp-github-bootstrap"
+  display_name = "GitHub demo bootstrap"
+}
+resource "google_project_iam_member" "provision" {
+  project = var.project
+  role    = google_project_iam_custom_role.provisioner.id
+  member  = "serviceAccount:${google_service_account.provision.email}"
+}
+resource "google_project_iam_member" "bootstrap" {
+  project = var.project
+  role    = google_project_iam_custom_role.bootstrap.id
+  member  = "serviceAccount:${google_service_account.bootstrap.email}"
+}
+resource "google_service_account_iam_member" "demo_github" {
+  for_each           = { provision = google_service_account.provision.name, bootstrap = google_service_account.bootstrap.name }
+  service_account_id = each.value
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principal://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/subject/${var.deploy_subject}"
+}
+
+# State bucket access for the identities besides the destroyer (above).
+resource "google_storage_bucket_iam_member" "state_others" {
+  for_each = {
+    deploy    = { email = google_service_account.deploy.email, role = "roles/storage.objectAdmin" }
+    provision = { email = google_service_account.provision.email, role = "roles/storage.objectAdmin" }
+    bootstrap = { email = google_service_account.bootstrap.email, role = "roles/storage.objectViewer" }
+  }
+  bucket = var.state_bucket
+  role   = each.value.role
+  member = "serviceAccount:${each.value.email}"
+}
+
 output "destroy_service_account" {
   value = google_service_account.destroyer.email
 }
