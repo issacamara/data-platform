@@ -14,6 +14,7 @@ x-ozone-config: &ozone-config
   OZONE-SITE.XML_ozone.scm.client.address: scm
   OZONE-SITE.XML_ozone.scm.datanode.id.dir: /data/metadata
   OZONE-SITE.XML_ozone.scm.names: scm
+  OZONE-SITE.XML_ozone.scm.container.size: 1GB  # the 5GB default does not fit the headroom the demo DataNode reports
   OZONE-SITE.XML_ozone.scm.pipeline.creation.interval: 30s
   OZONE-SITE.XML_ozone.security.enabled: "false"
   OZONE_HEAPSIZE_MAX: 768m
