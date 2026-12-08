@@ -154,7 +154,7 @@ locals {
     ssh      = { from = ["airflow"], to = ["host"], port = "22" }
     postgres = { from = ["airflow", "hive", "ranger"], to = ["postgres"], port = "5432" }
     kafka    = { from = ["nifi", "spark", "atlas"], to = ["kafka"], port = "9092" }
-    s3       = { from = ["spark", "trino", "hive"], to = ["ozone"], port = "9878" }
+    s3       = { from = ["spark", "trino", "hive", "airflow"], to = ["ozone"], port = "9878" }
     catalog  = { from = ["spark", "trino"], to = ["hive"], port = "9083" }
     policy   = { from = ["trino"], to = ["ranger"], port = "6080" }
     query    = { from = ["airflow"], to = ["trino"], port = "8443" }
