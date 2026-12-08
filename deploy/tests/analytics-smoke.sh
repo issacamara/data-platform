@@ -89,11 +89,11 @@ for attempt in {1..30}; do
   sleep 3
 done
 
-marker_query="SELECT concat(CAST((SELECT marker FROM telecom.install.allowed) AS STRING), ':', CAST((SELECT marker FROM telecom.install.restricted) AS STRING))"
+marker_query="SELECT concat(CAST((SELECT marker FROM lakehouse.install.allowed) AS STRING), ':', CAST((SELECT marker FROM lakehouse.install.restricted) AS STRING))"
 dc spark exec -T --interactive=false spark /opt/spark/bin/spark-sql -S -e "
-  CREATE NAMESPACE IF NOT EXISTS telecom.install;
-  CREATE TABLE IF NOT EXISTS telecom.install.allowed USING iceberg AS SELECT 42 AS marker;
-  CREATE TABLE IF NOT EXISTS telecom.install.restricted USING iceberg AS SELECT 7 AS marker;
+  CREATE NAMESPACE IF NOT EXISTS lakehouse.install;
+  CREATE TABLE IF NOT EXISTS lakehouse.install.allowed USING iceberg AS SELECT 42 AS marker;
+  CREATE TABLE IF NOT EXISTS lakehouse.install.restricted USING iceberg AS SELECT 7 AS marker;
   $marker_query;" | grep -Fx '42:7'
 dc spark restart --timeout 15 spark
 dc spark exec -T --interactive=false spark /opt/spark/bin/spark-sql -S -e "$marker_query;" | grep -Fx '42:7'

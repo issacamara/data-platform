@@ -57,7 +57,7 @@ printf '%s\n' 'RangerSmokeAdmin1!' |
 
 mkdir -p "$smoke_dir/trino/catalog" "$smoke_dir/trino/tls"
 sed 's/{{ demo_dns_suffix }}/smoke.internal/g' \
-  "$smoke_dir/trino/telecom.properties.j2" > "$smoke_dir/trino/catalog/telecom.properties"
+  "$smoke_dir/trino/lakehouse.properties.j2" > "$smoke_dir/trino/catalog/lakehouse.properties"
 sed 's/{{ demo_dns_suffix }}/smoke.internal/g' \
   "$smoke_dir/trino/ranger-trino-security.xml.j2" > "$smoke_dir/trino/ranger-trino-security.xml"
 sed 's/{{ access_passwords.trino_shared_secret }}/trino-smoke-shared-secret/g' \
@@ -78,14 +78,14 @@ run_query() {
 
 allowed_output="$smoke_dir/allowed"
 for attempt in {1..16}; do
-  if run_query 'SELECT marker FROM telecom.install.allowed' > "$allowed_output" &&
+  if run_query 'SELECT marker FROM lakehouse.install.allowed' > "$allowed_output" &&
     grep -Fxq 42 "$allowed_output"; then
     break
   fi
   sleep 5
 done
 grep -Fx 42 "$allowed_output"
-if run_query 'SELECT marker FROM telecom.install.restricted' > "$smoke_dir/denied" 2>&1; then
+if run_query 'SELECT marker FROM lakehouse.install.restricted' > "$smoke_dir/denied" 2>&1; then
   echo 'Expected Ranger to deny the restricted table' >&2
   exit 1
 fi

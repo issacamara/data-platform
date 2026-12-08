@@ -157,8 +157,8 @@
   vars:
     marker_query: >-
       SELECT concat(
-        CAST((SELECT marker FROM telecom.install.allowed) AS STRING), ':',
-        CAST((SELECT marker FROM telecom.install.restricted) AS STRING)
+        CAST((SELECT marker FROM lakehouse.install.allowed) AS STRING), ':',
+        CAST((SELECT marker FROM lakehouse.install.restricted) AS STRING)
       )
     spark_sql: >-
       timeout --kill-after=10s 150s docker compose exec -T --interactive=false spark
@@ -189,9 +189,9 @@
       ansible.builtin.command:
         cmd: >-
           {{ spark_sql }} -e
-          "CREATE NAMESPACE IF NOT EXISTS telecom.install;
-          CREATE TABLE IF NOT EXISTS telecom.install.allowed USING iceberg AS SELECT 42 AS marker;
-          CREATE TABLE IF NOT EXISTS telecom.install.restricted USING iceberg AS SELECT 7 AS marker;
+          "CREATE NAMESPACE IF NOT EXISTS lakehouse.install;
+          CREATE TABLE IF NOT EXISTS lakehouse.install.allowed USING iceberg AS SELECT 42 AS marker;
+          CREATE TABLE IF NOT EXISTS lakehouse.install.restricted USING iceberg AS SELECT 7 AS marker;
           {{ marker_query }};"
         chdir: /opt/platform
       register: initial_markers

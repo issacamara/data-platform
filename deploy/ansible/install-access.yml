@@ -186,7 +186,7 @@
         dest: "/opt/platform/{{ item.dest }}"
         mode: '0644'
       loop:
-        - {src: telecom.properties.j2, dest: catalog/telecom.properties}
+        - {src: lakehouse.properties.j2, dest: catalog/lakehouse.properties}
         - {src: ranger-trino-security.xml.j2, dest: ranger-trino-security.xml}
 
     - name: Render Trino server configuration
@@ -239,7 +239,7 @@
 
     - name: Verify the analyst reads marker 42 through Trino
       ansible.builtin.command:
-        cmd: '{{ trino_smoke_command }} "SELECT marker FROM telecom.install.allowed"'
+        cmd: '{{ trino_smoke_command }} "SELECT marker FROM lakehouse.install.allowed"'
         chdir: /opt/platform
         stdin: "{{ access_passwords.analyst }}"
       register: trino_allowed
@@ -251,7 +251,7 @@
 
     - name: Verify Ranger explicitly denies the restricted table
       ansible.builtin.command:
-        cmd: '{{ trino_smoke_command }} "SELECT marker FROM telecom.install.restricted"'
+        cmd: '{{ trino_smoke_command }} "SELECT marker FROM lakehouse.install.restricted"'
         chdir: /opt/platform
         stdin: "{{ access_passwords.analyst }}"
       register: trino_restricted

@@ -62,6 +62,15 @@
           case "$1" in
             version) exec timeout 90s docker compose exec -T spark /opt/spark/bin/spark-submit --version </dev/null ;;
             smoke_iceberg) exec timeout 150s docker compose exec -T spark /opt/spark/bin/spark-submit /opt/spark/jobs/smoke_iceberg.py </dev/null ;;
+            product-job)
+              # sudo lets any arguments through here, so this check is the guard.
+              shift
+              [ "$#" -eq 4 ] || { echo "usage: product-job BUCKET VERSION LAYER JOB" >&2; exit 2; }
+              for arg in "$@"; do
+                case "$arg" in ''|.*|*[!a-z0-9._-]*) echo "rejected argument" >&2; exit 2 ;; esac
+              done
+              case "$3" in setup|bronze|silver|gold) ;; *) echo "rejected layer" >&2; exit 2 ;; esac
+              exec timeout 3600s docker compose exec -T spark /opt/spark/bin/spark-submit /opt/spark/jobs/run_product.py "$@" </dev/null ;;
             *) echo "unknown job" >&2; exit 2 ;;
           esac
         dest: /usr/local/sbin/airflow-spark-check
@@ -77,6 +86,11 @@
           case "$SSH_ORIGINAL_COMMAND" in
             spark-version) exec sudo -n /usr/local/sbin/airflow-spark-check version ;;
             smoke_iceberg) exec sudo -n /usr/local/sbin/airflow-spark-check smoke_iceberg ;;
+            "product-job "*)
+              set -f  # split on spaces only, never expand globs from client text
+              # shellcheck disable=SC2086
+              set -- $SSH_ORIGINAL_COMMAND
+              exec sudo -n /usr/local/sbin/airflow-spark-check "$@" ;;
             *) echo "command not allowed" >&2; exit 2 ;;
           esac
         dest: /usr/local/bin/airflow-spark-dispatch
@@ -84,10 +98,10 @@
         group: root
         mode: '0755'
 
-    - name: Let the task user run only those two wrapper jobs as root
+    - name: Let the task user run only the wrapper jobs as root
       ansible.builtin.copy:
         content: |
-          airflow-task ALL=(root) NOPASSWD: /usr/local/sbin/airflow-spark-check version, /usr/local/sbin/airflow-spark-check smoke_iceberg
+          airflow-task ALL=(root) NOPASSWD: /usr/local/sbin/airflow-spark-check version, /usr/local/sbin/airflow-spark-check smoke_iceberg, /usr/local/sbin/airflow-spark-check product-job *
         dest: /etc/sudoers.d/airflow-task
         owner: root
         group: root
@@ -155,6 +169,7 @@
       loop:
         - { src: compose.yaml, dest: compose.yaml }
         - { src: dags/spark_ssh_smoke.py, dest: dags/spark_ssh_smoke.py }
+        - { src: dags/data_products.py, dest: dags/data_products.py }
 
     - name: Set the Airflow image
       ansible.builtin.copy:
@@ -180,6 +195,11 @@
           AIRFLOW__CORE__EXECUTION_API_SERVER_URL=http://api:8080/execution/
           AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS=admin:admin
           AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE=/opt/airflow/simple_auth_passwords.json
+          DP_S3_ENDPOINT=http://dp-ozone.{{ dns_suffix }}:9878
+          DP_REGISTRY_BUCKET=dp-registry
+          AWS_ACCESS_KEY_ID=hadoop
+          AWS_SECRET_ACCESS_KEY=ozone-smoke
+          AWS_REGION=us-east-1
         dest: /opt/platform/airflow.env
         mode: '0600'
       no_log: true

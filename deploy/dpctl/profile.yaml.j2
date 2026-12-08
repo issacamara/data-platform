@@ -1,0 +1,28 @@
+# dpctl platform profile for this platform (contract: data-product-kit docs/deploy-contract.md).
+# Render with the demo DNS suffix and store the result as the DPCTL_PROFILE variable of the
+# GitHub environment "demo-dev" in each product repo. Secrets stay in that environment's secrets.
+apiVersion: dpctl/v1
+name: demo-dev
+environment:
+  name: dev
+  redeploy: true
+auth: basic
+catalog: lakehouse
+naming:
+  schema: "{slug}_{layer}"
+  bucket: "dp-{id}"
+  location: "s3://{bucket}/{layer}/"
+  landingSchema: "landing_{domain}"
+storage:
+  endpoint: http://dp-ozone.{{ demo_dns_suffix }}:9878
+  registryBucket: dp-registry
+ranger:
+  enabled: true
+  url: http://dp-ranger.{{ demo_dns_suffix }}:6080
+  service: lakehouse-trino
+  serviceType: trino
+metadataCatalog:
+  type: atlas
+  url: http://dp-atlas.{{ demo_dns_suffix }}:21000
+  options:
+    clusterName: demo

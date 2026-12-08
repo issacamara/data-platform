@@ -2,7 +2,7 @@
 from pyspark.sql import SparkSession
 
 spark = SparkSession.builder.appName("smoke-iceberg").getOrCreate()
-allowed = spark.table("telecom.install.allowed").first().marker
-restricted = spark.table("telecom.install.restricted").first().marker
+allowed = spark.table("lakehouse.install.allowed").first().marker
+restricted = spark.table("lakehouse.install.restricted").first().marker
 print(f"markers={allowed}:{restricted}")
 spark.stop()

@@ -13,7 +13,7 @@ def main():
         raise ValueError("Missing Ranger Admin password")
 
     origin, trino_hostname = sys.argv[1:]
-    service = "telecom-trino"
+    service = "lakehouse-trino"
     token = base64.b64encode(f"admin:{admin_password}".encode()).decode()
     opener = build_opener(ProxyHandler({}))
 
@@ -73,12 +73,12 @@ def main():
     policies = (
         ("demo-analyst-execute", {"queryid": "*"}, "execute", False),
         ("demo-analyst-identity", {"trinouser": "analyst"}, "impersonate", False),
-        ("demo-analyst-catalog", {"catalog": "telecom"}, "use", False),
+        ("demo-analyst-catalog", {"catalog": "lakehouse"}, "use", False),
         ("demo-analyst-allowed", {
-            "catalog": "telecom", "schema": "install", "table": "allowed", "column": "*",
+            "catalog": "lakehouse", "schema": "install", "table": "allowed", "column": "*",
         }, "select", False),
         ("demo-analyst-restricted", {
-            "catalog": "telecom", "schema": "install", "table": "restricted", "column": "*",
+            "catalog": "lakehouse", "schema": "install", "table": "restricted", "column": "*",
         }, "select", True),
     )
     for name, resources, access, deny in policies:
