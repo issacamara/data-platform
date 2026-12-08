@@ -13,6 +13,7 @@ includedPermissions:
   - compute.disks.use
   - compute.firewalls.create
   - compute.firewalls.get
+  - compute.firewalls.update
   - compute.globalOperations.get
   - compute.instances.addAccessConfig
   - compute.instances.attachDisk
