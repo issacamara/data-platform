@@ -7,6 +7,15 @@ on:
         description: Successful plan run ID to apply. Leave blank to plan.
         type: string
         required: false
+      storage:
+        description: "Plan only: object store VM. Changing it replaces the other store and its data"
+        type: choice
+        default: ozone
+        options: [ozone, seaweedfs]
+      openmetadata:
+        description: "Plan only: add the OpenMetadata VM. Leaving it off removes an existing VM"
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -50,6 +59,8 @@ jobs:
           TF_VAR_region: ${{ vars.GCP_REGION }}
           TF_VAR_zone: ${{ vars.GCP_ZONE }}
           TF_VAR_image: ${{ vars.GCE_IMAGE }}
+          TF_VAR_storage: ${{ inputs.storage }}
+          TF_VAR_enable_openmetadata: ${{ inputs.openmetadata }}
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
           TF_PLAN_PASSPHRASE: ${{ secrets.TF_PLAN_PASSPHRASE }}
         run: |

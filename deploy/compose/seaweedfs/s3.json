@@ -1,0 +1,9 @@
+{
+  "identities": [
+    {
+      "name": "hadoop",
+      "credentials": [{ "accessKey": "hadoop", "secretKey": "ozone-smoke" }],
+      "actions": ["Admin", "Read", "Write", "List", "Tagging"]
+    }
+  ]
+}

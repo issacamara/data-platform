@@ -22,6 +22,6 @@ Use a single public SSH entry point. During host configuration, allow SSH to the
 
 ## Service installation order
 
-Install PostgreSQL and Kafka first. Start Ozone and Hive Metastore before Spark. Start Ranger before Trino. Deploy NiFi, Atlas, and Airflow once their backing services are ready.
+Install PostgreSQL and Kafka first. Start the object store (Ozone, or SeaweedFS as an alternative) and Hive Metastore before Spark. Start Ranger before Trino. Deploy NiFi, Atlas, and Airflow once their backing services are ready. OpenMetadata is an optional second catalog that needs PostgreSQL.
 
 Iceberg runs inside Spark and Trino. Both use Hive Metastore for the catalog and Ozone for object storage. Ranger enforces SQL access through Trino. The ODCS and ODPS schemas and validator belong in the deployment validation tooling.

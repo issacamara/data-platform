@@ -51,7 +51,7 @@ resource "google_iam_workload_identity_pool_provider" "github" {
   }
 }
 
-# Deploy identity. Its lifecycle role is limited to the ten demo VMs by an IAM condition.
+# Deploy identity. Its lifecycle role is limited to the demo VMs by an IAM condition.
 resource "google_service_account" "deploy" {
   account_id   = "dp-github-deploy"
   display_name = "Data platform deployment"
@@ -62,7 +62,7 @@ resource "google_service_account_iam_member" "deploy_github" {
   member             = "principal://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/subject/${var.deploy_subject}"
 }
 locals {
-  demo_vms = ["airflow", "atlas", "hive", "kafka", "nifi", "ozone", "postgres", "ranger", "spark", "trino"]
+  demo_vms = ["airflow", "atlas", "hive", "kafka", "nifi", "openmetadata", "ozone", "postgres", "ranger", "seaweedfs", "spark", "trino"]
 }
 resource "google_project_iam_custom_role" "lifecycle" {
   role_id     = "dpDemoInstanceLifecycle"
@@ -75,7 +75,7 @@ resource "google_project_iam_member" "lifecycle" {
   member  = "serviceAccount:${google_service_account.deploy.email}"
   condition {
     title       = "OnlyTenDemoVMs"
-    description = "Limit GitHub VM lifecycle access to the ten demo VM names in europe-west1-b"
+    description = "Limit GitHub VM lifecycle access to the demo VM names in europe-west1-b (title kept: imports.tf references it)"
     expression  = "resource.type == 'compute.googleapis.com/Instance' && resource.name in [${join(", ", [for v in local.demo_vms : "\"projects/${var.project}/zones/europe-west1-b/instances/dp-${v}\""])}]"
   }
 }

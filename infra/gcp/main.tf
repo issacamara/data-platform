@@ -86,12 +86,12 @@ resource "google_compute_instance" "vm" {
 locals {
   paths = {
     ssh      = { from = ["airflow"], to = ["host"], port = "22" }
-    postgres = { from = ["airflow", "hive", "ranger"], to = ["postgres"], port = "5432" }
-    kafka    = { from = ["nifi", "spark", "atlas"], to = ["kafka"], port = "9092" }
-    s3       = { from = ["spark", "trino", "hive", "airflow"], to = ["ozone"], port = "9878" }
-    catalog  = { from = ["spark", "trino"], to = ["hive"], port = "9083" }
+    postgres = { from = ["airflow", "hive", "ranger", "openmetadata"], to = ["postgres"], port = "5432" }
+    kafka    = { from = ["nifi", "spark", "atlas", "openmetadata"], to = ["kafka"], port = "9092" }
+    s3       = { from = ["spark", "trino", "hive", "airflow"], to = ["ozone", "seaweedfs"], port = "9878" }
+    catalog  = { from = ["spark", "trino", "openmetadata"], to = ["hive"], port = "9083" }
     policy   = { from = ["trino"], to = ["ranger"], port = "6080" }
-    query    = { from = ["airflow"], to = ["trino"], port = "8443" }
+    query    = { from = ["airflow", "openmetadata"], to = ["trino"], port = "8443" }
   }
 }
 resource "google_compute_firewall" "internal" {
@@ -112,7 +112,7 @@ resource "google_compute_firewall" "ui" {
   target_tags   = ["dp-host"]
   allow {
     protocol = "tcp"
-    ports    = ["8080", "21000", "8443", "6080"]
+    ports    = ["8080", "21000", "8443", "6080", "8585"]
   }
 }
 resource "google_compute_firewall" "iap" {
@@ -122,7 +122,7 @@ resource "google_compute_firewall" "iap" {
   target_tags   = ["dp-host"]
   allow {
     protocol = "tcp"
-    ports    = ["22", "5432", "6080", "8080", "8443", "9083", "9092", "9878", "21000"]
+    ports    = ["22", "5432", "6080", "8080", "8443", "8585", "9083", "9092", "9878", "21000"]
   }
 }
 output "private_ips" {

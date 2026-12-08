@@ -7,5 +7,5 @@ spark.sql.catalog.lakehouse.type hive
 spark.sql.catalog.lakehouse.uri thrift://dp-hive.{{ demo_dns_suffix }}:9083
 spark.sql.catalog.lakehouse.warehouse s3://warehouse/
 spark.sql.catalog.lakehouse.io-impl org.apache.iceberg.aws.s3.S3FileIO
-spark.sql.catalog.lakehouse.s3.endpoint http://dp-ozone.{{ demo_dns_suffix }}:9878
+spark.sql.catalog.lakehouse.s3.endpoint http://dp-{{ storage }}.{{ demo_dns_suffix }}:9878
 spark.sql.catalog.lakehouse.s3.path-style-access true

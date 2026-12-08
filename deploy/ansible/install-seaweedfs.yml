@@ -1,0 +1,81 @@
+---
+- name: Install and verify SeaweedFS
+  hosts: seaweedfs
+  gather_facts: false
+  become: true
+  vars:
+    seaweedfs_image: chrislusf/seaweedfs@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f # 4.57
+  tasks:
+    - name: Copy SeaweedFS service files
+      ansible.builtin.copy:
+        src: "../compose/seaweedfs/{{ item }}"
+        dest: "/opt/platform/{{ item }}"
+        mode: '0644'
+      loop: [compose.yaml, s3.json]
+      register: seaweedfs_files
+
+    - name: Set the pinned SeaweedFS image
+      ansible.builtin.copy:
+        content: "SEAWEEDFS_IMAGE={{ seaweedfs_image }}\n"
+        dest: /opt/platform/.env
+        mode: '0600'
+
+    - name: Start SeaweedFS and verify the warehouse
+      block:
+        - name: Start SeaweedFS
+          ansible.builtin.command:
+            cmd: "timeout --kill-after=5s 5m docker compose up -d {{ '--force-recreate' if seaweedfs_files.changed else '' }}"
+            chdir: /opt/platform
+          register: seaweedfs_up
+          changed_when: seaweedfs_up.stderr is search('Created|Recreated|Started')
+
+        - name: Create the warehouse bucket if needed
+          ansible.builtin.shell: |
+            code=$(curl --silent --output /dev/null --write-out '%{http_code}' --connect-timeout 5 --max-time 12 \
+              --aws-sigv4 aws:amz:us-east-1:s3 --user hadoop:ozone-smoke -X PUT http://127.0.0.1:9878/warehouse)
+            [ "$code" = 200 ] || [ "$code" = 409 ]
+          register: seaweedfs_bucket
+          until: seaweedfs_bucket.rc == 0
+          retries: 12
+          delay: 5
+          changed_when: false
+
+        - name: Write, read and remove a smoke object through the S3 gateway
+          ansible.builtin.shell: |
+            set -eu
+            payload=seaweedfs-install-smoke
+            object_url="http://127.0.0.1:9878/warehouse/$SMOKE_KEY"
+            s3() {
+              curl --silent --show-error --fail-with-body --connect-timeout 5 --max-time 20 \
+                --aws-sigv4 aws:amz:us-east-1:s3 --user hadoop:ozone-smoke "$@"
+            }
+            trap 's3 -X DELETE "$object_url" >/dev/null' EXIT
+            s3 -X PUT --data-binary "$payload" "$object_url"
+            test "$(s3 "$object_url")" = "$payload"
+            s3 -X DELETE "$object_url"
+            trap - EXIT
+          environment:
+            SMOKE_KEY: "install-smoke/{{ lookup('ansible.builtin.env', 'GITHUB_RUN_ID') }}-{{ lookup('ansible.builtin.env', 'GITHUB_RUN_ATTEMPT') }}"
+          register: seaweedfs_smoke
+          until: seaweedfs_smoke.rc == 0
+          retries: 3
+          delay: 10
+          changed_when: false
+
+      rescue:
+        - name: Collect recent SeaweedFS logs
+          ansible.builtin.command:
+            cmd: timeout --kill-after=5s 15s docker compose logs --no-color --tail 40
+            chdir: /opt/platform
+          register: seaweedfs_logs
+          changed_when: false
+          failed_when: false
+
+        - name: Report the SeaweedFS installation failure
+          ansible.builtin.fail:
+            msg: |
+              {{ ansible_failed_task.name }} failed.
+              {{ ansible_failed_result.stdout | default('') }}
+              {{ ansible_failed_result.stderr | default('') }}
+              {{ seaweedfs_logs.stdout | default('') }}
+              {{ seaweedfs_logs.stderr | default('') }}

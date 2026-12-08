@@ -14,7 +14,7 @@ naming:
   location: "s3://{bucket}/{layer}/"
   landingSchema: "landing_{domain}"
 storage:
-  endpoint: http://dp-ozone.{{ demo_dns_suffix }}:9878
+  endpoint: http://dp-{{ storage }}.{{ demo_dns_suffix }}:9878
   registryBucket: dp-registry
 ranger:
   enabled: true

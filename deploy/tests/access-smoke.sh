@@ -56,7 +56,7 @@ printf '%s\n' 'RangerSmokeAdmin1!' |
   python3 "$smoke_dir/ranger/seed-policies.py" http://localhost:6080 dp-trino.smoke.internal
 
 mkdir -p "$smoke_dir/trino/catalog" "$smoke_dir/trino/tls"
-sed 's/{{ demo_dns_suffix }}/smoke.internal/g' \
+sed -e 's/{{ demo_dns_suffix }}/smoke.internal/g' -e 's/{{ storage }}/ozone/g' \
   "$smoke_dir/trino/lakehouse.properties.j2" > "$smoke_dir/trino/catalog/lakehouse.properties"
 sed 's/{{ demo_dns_suffix }}/smoke.internal/g' \
   "$smoke_dir/trino/ranger-trino-security.xml.j2" > "$smoke_dir/trino/ranger-trino-security.xml"

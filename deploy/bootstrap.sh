@@ -25,6 +25,9 @@ fi
 if [[ ${INSTALL_ATLAS:-false} == true ]]; then
   : "${DEMO_ATLAS_SECRETS:?}"
 fi
+if [[ ${INSTALL_OPENMETADATA:-false} == true ]]; then
+  : "${DEMO_DATABASE_PASSWORDS:?}"
+fi
 umask 077
 ssh_dir=$(mktemp -d "$RUNNER_TEMP/demo-ssh.XXXXXX")
 rule="dp-runner-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -59,6 +62,22 @@ terraform -chdir=infra/gcp output -json private_ips |
       error("missing demo hosts in Terraform output")
     end
   ' > "$ANSIBLE_INVENTORY"
+
+# The deployed object store VM decides which S3 host the lakehouse configs point at.
+DP_STORAGE=$(terraform -chdir=infra/gcp output -json private_ips | jq -r 'if has("seaweedfs") then "seaweedfs" else "ozone" end')
+export DP_STORAGE
+for store in ozone seaweedfs; do
+  flag=INSTALL_${store^^}
+  if [[ ${!flag:-false} == true && $store != "$DP_STORAGE" ]]; then
+    printf 'Cannot install %s: this deployment uses %s (set the Terraform storage variable)\n' "$store" "$DP_STORAGE" >&2
+    exit 1
+  fi
+done
+if [[ ${INSTALL_OPENMETADATA:-false} == true ]] &&
+  ! terraform -chdir=infra/gcp output -json private_ips | jq -e 'has("openmetadata")' >/dev/null; then
+  printf 'Cannot install OpenMetadata: set the Terraform enable_openmetadata variable and deploy first\n' >&2
+  exit 1
+fi
 
 cat > "$ssh_dir/config" <<EOF
 Host 10.42.0.*
@@ -99,6 +118,9 @@ fi
 if [[ ${INSTALL_OZONE:-false} == true ]]; then
   timeout --kill-after=15s 12m ansible-playbook deploy/ansible/install-ozone.yml
 fi
+if [[ ${INSTALL_SEAWEEDFS:-false} == true ]]; then
+  timeout --kill-after=15s 12m ansible-playbook deploy/ansible/install-seaweedfs.yml
+fi
 if [[ ${INSTALL_ANALYTICS:-false} == true ]]; then
   timeout --kill-after=15s 25m ansible-playbook deploy/ansible/install-analytics.yml
 fi
@@ -113,4 +135,7 @@ if [[ ${INSTALL_ATLAS:-false} == true ]]; then
 fi
 if [[ ${INSTALL_AIRFLOW:-false} == true ]]; then
   timeout --kill-after=15s 30m ansible-playbook deploy/ansible/install-airflow.yml
+fi
+if [[ ${INSTALL_OPENMETADATA:-false} == true ]]; then
+  timeout --kill-after=15s 30m ansible-playbook deploy/ansible/install-openmetadata.yml
 fi

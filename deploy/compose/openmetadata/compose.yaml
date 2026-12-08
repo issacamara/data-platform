@@ -1,0 +1,43 @@
+# Second catalog next to Atlas. Metadata lives in dp-postgres; OpenSearch runs on this VM.
+x-om: &om
+  image: ${OPENMETADATA_IMAGE:?select an OpenMetadata server image digest}
+  env_file: [om.env]
+  environment:
+    SEARCH_TYPE: opensearch
+    ELASTICSEARCH_HOST: opensearch
+    ELASTICSEARCH_PORT: "9200"
+    ELASTICSEARCH_SCHEME: http
+    DB_DRIVER_CLASS: org.postgresql.Driver
+    DB_SCHEME: postgresql
+    DB_PARAMS: allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=UTC
+    DB_PORT: "5432"
+    OM_DATABASE: openmetadata
+    DB_USER: openmetadata
+
+services:
+  opensearch:
+    image: ${OPENSEARCH_IMAGE:?select an OpenSearch image digest}
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms1g -Xmx1g
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    volumes: [opensearch-data:/usr/share/opensearch/data]
+
+  migrate:
+    <<: *om
+    command: ./bootstrap/openmetadata-ops.sh migrate
+    restart: "no"
+    depends_on: [opensearch]
+
+  server:
+    <<: *om
+    restart: unless-stopped
+    ports: ["8585:8585"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+volumes:
+  opensearch-data: {}

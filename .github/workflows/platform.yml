@@ -8,6 +8,15 @@ on:
         type: choice
         required: true
         options: [deploy, stop, start, destroy]
+      storage:
+        description: "Deploy only: object store VM. Changing it replaces the other store and its data"
+        type: choice
+        default: ozone
+        options: [ozone, seaweedfs]
+      openmetadata:
+        description: "Deploy only: add the OpenMetadata VM. Leaving it off on a later deploy removes the VM"
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -78,6 +87,8 @@ jobs:
           TF_VAR_region: ${{ vars.GCP_REGION }}
           TF_VAR_zone: ${{ vars.GCP_ZONE }}
           TF_VAR_image: ${{ vars.GCE_IMAGE }}
+          TF_VAR_storage: ${{ inputs.storage }}
+          TF_VAR_enable_openmetadata: ${{ inputs.openmetadata }}
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
           PROVISION_CREDENTIALS: ${{ steps.provision.outputs.credentials_file_path }}
           LIFECYCLE_CREDENTIALS: ${{ steps.lifecycle.outputs.credentials_file_path }}

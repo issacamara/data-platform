@@ -141,6 +141,7 @@
     airflow_image: apache/airflow@sha256:e9982ad3f49a60418622e1baf80c34b0daf3fa5091a336cb5ee61f0cdd189371 # 3.3.2
     database_passwords: "{{ lookup('ansible.builtin.env', 'DEMO_DATABASE_PASSWORDS') | from_json }}"
     dns_suffix: "{{ lookup('ansible.builtin.env', 'TF_VAR_zone') }}.c.{{ lookup('ansible.builtin.env', 'TF_VAR_project') }}.internal"
+    storage: "{{ lookup('ansible.builtin.env', 'DP_STORAGE') | default('ozone', true) }}"
     dc: docker compose exec -T scheduler
   tasks:
     - name: Validate the Airflow database password
@@ -195,7 +196,7 @@
           AIRFLOW__CORE__EXECUTION_API_SERVER_URL=http://api:8080/execution/
           AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS=admin:admin
           AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE=/opt/airflow/simple_auth_passwords.json
-          DP_S3_ENDPOINT=http://dp-ozone.{{ dns_suffix }}:9878
+          DP_S3_ENDPOINT=http://dp-{{ storage }}.{{ dns_suffix }}:9878
           DP_REGISTRY_BUCKET=dp-registry
           AWS_ACCESS_KEY_ID=hadoop
           AWS_SECRET_ACCESS_KEY=ozone-smoke

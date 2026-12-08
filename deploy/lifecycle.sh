@@ -12,7 +12,9 @@ umask 077
 work_dir=$(mktemp -d "${RUNNER_TEMP:?}/demo-lifecycle.XXXXXX")
 trap 'rm -rf -- "$work_dir"' EXIT
 
-roles=(postgres kafka ozone hive spark ranger trino nifi atlas airflow)
+roles=(postgres kafka hive spark ranger trino nifi atlas airflow)
+# One object store and an optional second catalog exist per deployment; the VMs that exist decide.
+optional_roles=(ozone seaweedfs openmetadata)
 compute_flags=(--project="$TF_VAR_project" --zone="$TF_VAR_zone" --quiet)
 
 with_credentials() {
@@ -61,6 +63,18 @@ destroy() {
   fi
 }
 
+discover_optional_roles() {
+  local role out
+  for role in "${optional_roles[@]}"; do
+    if out=$(with_credentials "$LIFECYCLE_CREDENTIALS" gcloud compute instances describe "dp-$role" "${compute_flags[@]}" --format='get(name)' 2>&1); then
+      roles+=("$role")
+    elif [[ $out != *"not found"* ]]; then
+      printf 'Could not look up dp-%s: %s\n' "$role" "$out" >&2
+      return 1
+    fi
+  done
+}
+
 read_vm_statuses() {
   local role status
   for role in "${roles[@]}"; do
@@ -86,6 +100,7 @@ if [[ "$action" == deploy ]]; then
   with_credentials "${PROVISION_CREDENTIALS:?}" provision
 fi
 
+discover_optional_roles
 with_credentials "$LIFECYCLE_CREDENTIALS" read_vm_statuses > "$work_dir/vms"
 if [[ "$action" == stop ]]; then
   running=()
@@ -121,7 +136,12 @@ else
   if grep -q ' TERMINATED$' "$work_dir/vms"; then
     with_credentials "$LIFECYCLE_CREDENTIALS" gcloud compute instances start "${stopped[@]}" "${compute_flags[@]}"
   fi
-  export INSTALL_CORE=true INSTALL_OZONE=true INSTALL_ANALYTICS=true INSTALL_ACCESS=true
+  export INSTALL_CORE=true INSTALL_ANALYTICS=true INSTALL_ACCESS=true
+  for role in "${optional_roles[@]}"; do
+    if grep -q "^$role " "$work_dir/vms"; then
+      export "INSTALL_${role^^}=true"
+    fi
+  done
   export INSTALL_NIFI=true INSTALL_ATLAS=true INSTALL_AIRFLOW=true LIFECYCLE_ACTION="$action"
   with_credentials "$BOOTSTRAP_CREDENTIALS" bash deploy/bootstrap.sh
 fi

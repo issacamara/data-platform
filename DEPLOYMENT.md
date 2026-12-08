@@ -2,16 +2,17 @@
 
 Use a GitHub-hosted Ubuntu runner, one Compute Engine VM per server role, and Docker Compose on each host. Run all Terraform commands through GitHub Actions. Run other repository commands at the checkout root. Commands labeled **host** run on the named VM.
 
-## 1. Define the ten hosts
+## 1. Define the hosts
 
 Save as `infra/gcp/hosts.tf`. These demo sizes assume one job at a time. The 30 GiB data disk on each host holds Docker images and volumes. Increase Atlas disk or memory if its backing services need more during cold start.
+
+The nine fixed hosts are below. The object store VM (`ozone` by default, or `seaweedfs`) and the optional `openmetadata` VM are added from the `storage` and `enable_openmetadata` variables in the real [hosts.tf](infra/gcp/hosts.tf).
 
 ```hcl
 locals {
   hosts = {
     postgres = "e2-small"
     kafka    = "e2-medium"
-    ozone    = "e2-standard-2"
     hive     = "e2-medium"
     spark    = "e2-standard-2"
     ranger   = "e2-medium"
@@ -152,12 +153,12 @@ resource "google_compute_instance" "vm" {
 locals {
   paths = {
     ssh      = { from = ["airflow"], to = ["host"], port = "22" }
-    postgres = { from = ["airflow", "hive", "ranger"], to = ["postgres"], port = "5432" }
-    kafka    = { from = ["nifi", "spark", "atlas"], to = ["kafka"], port = "9092" }
-    s3       = { from = ["spark", "trino", "hive", "airflow"], to = ["ozone"], port = "9878" }
-    catalog  = { from = ["spark", "trino"], to = ["hive"], port = "9083" }
+    postgres = { from = ["airflow", "hive", "ranger", "openmetadata"], to = ["postgres"], port = "5432" }
+    kafka    = { from = ["nifi", "spark", "atlas", "openmetadata"], to = ["kafka"], port = "9092" }
+    s3       = { from = ["spark", "trino", "hive", "airflow"], to = ["ozone", "seaweedfs"], port = "9878" }
+    catalog  = { from = ["spark", "trino", "openmetadata"], to = ["hive"], port = "9083" }
     policy   = { from = ["trino"], to = ["ranger"], port = "6080" }
-    query    = { from = ["airflow"], to = ["trino"], port = "8443" }
+    query    = { from = ["airflow", "openmetadata"], to = ["trino"], port = "8443" }
   }
 }
 resource "google_compute_firewall" "internal" {
@@ -282,6 +283,17 @@ The [Ozone playbook](deploy/ansible/install-ozone.yml) pins Apache Ozone 2.2.2 a
 
 The isolated demo uses Ozone simple mode with an S3 endpoint at `http://dp-ozone:9878`. Clients sign requests with the `us-east-1` region and demo credentials. Network rules restrict gateway access to the Hive, Spark and Trino hosts.
 
+### SeaweedFS (alternative to Ozone)
+
+SeaweedFS replaces Ozone as the lakehouse object store for a deployment. Hive, Spark and Trino point at one S3 host, so they cannot use both stores at once. Deploy with the `storage` input set to `seaweedfs` (Terraform variable `storage`), then dispatch the install through the `demo` approval gate.
+
+```bash
+gh workflow run platform.yml --ref main -f action=deploy -f storage=seaweedfs
+gh workflow run bootstrap-demo.yml --ref main -f install_seaweedfs=true
+```
+
+Changing `storage` on an existing deployment replaces the other store's VM and deletes its data. The [SeaweedFS playbook](deploy/ansible/install-seaweedfs.yml) serves S3 on the same port (`9878`) with the same demo credentials as Ozone, creates the `warehouse` bucket and runs the same write, read and delete smoke check. `bootstrap.sh` reads which store exists from the Terraform output and sets `DP_STORAGE`, which the config templates use to build the `dp-<store>` S3 host. The analytics smoke test runs against both stores.
+
 ### Hive Metastore and Spark with Iceberg
 
 After PostgreSQL and Ozone pass their checks, dispatch the analytics install through the `demo` approval gate.
@@ -325,6 +337,17 @@ After Kafka passes its checks, dispatch the Atlas install through the `demo` app
 ```bash
 gh workflow run bootstrap-demo.yml --ref main -f install_atlas=true
 ```
+
+### OpenMetadata (second catalog, optional)
+
+OpenMetadata runs next to Atlas; neither replaces the other. Add the `openmetadata` secret key to `DEMO_DATABASE_PASSWORDS` first. Deploy with the `openmetadata` input on (Terraform variable `enable_openmetadata`), then install it.
+
+```bash
+gh workflow run platform.yml --ref main -f action=deploy -f openmetadata=true
+gh workflow run bootstrap-demo.yml --ref main -f install_openmetadata=true
+```
+
+A later deploy with the input off removes the VM. The [OpenMetadata playbook](deploy/ansible/install-openmetadata.yml) creates the `openmetadata` database on the shared PostgreSQL VM, starts OpenSearch and the OpenMetadata server on the new VM and waits for `/api/v1/system/version`. The UI is on port `8585` (Cloud Shell tunnel `18585`); the default login is `admin@open-metadata.org` / `admin`. Add the Trino, Hive Metastore and Kafka services in the UI. Ranger stays the only access-control layer.
 
 ## Demo logins
 
@@ -380,7 +403,7 @@ Dispatch [Demo platform](.github/workflows/platform.yml) from `main` once it is 
 | GitHub environment variable | Used for |
 | --- | --- |
 | `GCP_TERRAFORM_SERVICE_ACCOUNT` | Terraform plan and apply during deploy. Uses the [provisioner role](infra/gcp/iam/terraform-provisioner.yaml). |
-| `GCP_SERVICE_ACCOUNT` | Read and change the power state of the ten demo VMs. |
+| `GCP_SERVICE_ACCOUNT` | Read and change the power state of the demo VMs. |
 | `GCP_BOOTSTRAP_SERVICE_ACCOUNT` | Read Terraform outputs, look up the jump host, and manage per-run SSH ingress. Uses the [bootstrap role](infra/gcp/iam/bootstrap-firewall.yaml). |
 | `GCP_DESTROY_SERVICE_ACCOUNT` | Clean up stale runner ingress in `dp-demo` and apply a Terraform destroy plan. Configure this separate identity with the [destroyer role](infra/gcp/iam/terraform-destroyer.yaml), read/write access to the state bucket, and the existing workload identity provider. |
 

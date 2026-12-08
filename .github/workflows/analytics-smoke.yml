@@ -7,9 +7,11 @@ on:
       - deploy/ansible/install-analytics.yml
       - deploy/ansible/install-core.yml
       - deploy/ansible/install-ozone.yml
+      - deploy/ansible/install-seaweedfs.yml
       - deploy/compose/hive/**
       - deploy/compose/ozone/**
       - deploy/compose/postgres/**
+      - deploy/compose/seaweedfs/**
       - deploy/compose/spark/**
       - deploy/tests/analytics-smoke.sh
       - images/hive/**
@@ -22,7 +24,13 @@ jobs:
   analytics-smoke:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        storage: [ozone, seaweedfs]
     steps:
       - uses: actions/checkout@v4
-      - name: Build and verify Hive, Spark, and Iceberg against Ozone
+      - name: Build and verify Hive, Spark, and Iceberg against ${{ matrix.storage }}
+        env:
+          STORAGE: ${{ matrix.storage }}
         run: bash deploy/tests/analytics-smoke.sh

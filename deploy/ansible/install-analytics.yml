@@ -46,8 +46,9 @@
         dest: /opt/platform/compose.yaml
         mode: '0644'
 
-    - name: Set internal DNS suffix
+    - name: Set internal DNS suffix and the object store host
       ansible.builtin.set_fact:
+        storage: "{{ lookup('ansible.builtin.env', 'DP_STORAGE') | default('ozone', true) }}"
         demo_dns_suffix: "{{ lookup('ansible.builtin.env', 'TF_VAR_zone') }}.c.{{ lookup('ansible.builtin.env', 'TF_VAR_project') }}.internal"
 
 - name: Initialize and start Hive Metastore

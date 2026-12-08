@@ -1,0 +1,127 @@
+---
+- name: Provision the OpenMetadata database
+  hosts: postgres
+  gather_facts: false
+  become: true
+  vars:
+    database_passwords: "{{ lookup('ansible.builtin.env', 'DEMO_DATABASE_PASSWORDS') | from_json }}"
+  tasks:
+    - name: Require an OpenMetadata database password
+      ansible.builtin.assert:
+        that: database_passwords.openmetadata | default('') is match('^[!-~]+$')
+        fail_msg: Add an "openmetadata" key to the DEMO_DATABASE_PASSWORDS secret
+      no_log: true
+
+    - name: Provision the database and verify its login
+      ansible.builtin.command:
+        argv:
+          - docker
+          - compose
+          - exec
+          - -T
+          - postgres
+          - sh
+          - -ec
+          - |
+            IFS= read -r APP_PASSWORD
+            export APP_PASSWORD
+            psql -X -v ON_ERROR_STOP=1 -U postgres -v app="$1" -f /opt/provision.sql
+            PGPASSWORD="$APP_PASSWORD" psql -X -w -h 127.0.0.1 -U "$1" -d "$1" -Atc 'SELECT 1'
+          - sh
+          - openmetadata
+        chdir: /opt/platform
+        stdin: "{{ database_passwords.openmetadata }}"
+      register: om_database
+      changed_when: om_database.stdout_lines | intersect(['CREATE ROLE', 'CREATE DATABASE']) | length > 0
+      no_log: true
+
+- name: Install OpenMetadata and verify it
+  hosts: openmetadata
+  gather_facts: false
+  become: true
+  vars:
+    database_passwords: "{{ lookup('ansible.builtin.env', 'DEMO_DATABASE_PASSWORDS') | from_json }}"
+    dns_suffix: "{{ lookup('ansible.builtin.env', 'TF_VAR_zone') }}.c.{{ lookup('ansible.builtin.env', 'TF_VAR_project') }}.internal"
+    openmetadata_image: openmetadata/server@sha256:2a2451100156e76c1da4c7fb875cb7cb5f8f65ced8482ad146dcd516f72f573b # 1.12.15
+    opensearch_image: opensearchproject/opensearch@sha256:0171f36eee4c50f5251e858458216612c4b86bbf4cba4eb28e3b0708944266cf # 2.19.8
+  tasks:
+    - name: Persist the memory-map limit OpenSearch needs
+      ansible.builtin.copy:
+        content: "vm.max_map_count=262144\n"
+        dest: /etc/sysctl.d/99-opensearch.conf
+        mode: '0644'
+      register: om_sysctl
+
+    - name: Apply the memory-map limit
+      when: om_sysctl.changed
+      ansible.builtin.command: sysctl -p /etc/sysctl.d/99-opensearch.conf
+      changed_when: true
+
+    - name: Protect service files on the host
+      ansible.builtin.file:
+        path: /opt/platform
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Copy the OpenMetadata Compose file
+      ansible.builtin.copy:
+        src: ../compose/openmetadata/compose.yaml
+        dest: /opt/platform/compose.yaml
+        mode: '0644'
+
+    - name: Set the pinned images
+      ansible.builtin.copy:
+        content: |
+          OPENMETADATA_IMAGE={{ openmetadata_image }}
+          OPENSEARCH_IMAGE={{ opensearch_image }}
+        dest: /opt/platform/.env
+        mode: '0600'
+
+    - name: Write the protected OpenMetadata environment
+      ansible.builtin.copy:
+        content: |
+          DB_HOST=dp-postgres.{{ dns_suffix }}
+          DB_USER_PASSWORD={{ database_passwords.openmetadata }}
+        dest: /opt/platform/om.env
+        mode: '0600'
+      no_log: true
+      register: om_env
+
+    - name: Start OpenMetadata and verify it
+      block:
+        - name: Start the services
+          ansible.builtin.command:
+            cmd: "timeout --kill-after=10s 20m docker compose up -d {{ '--force-recreate' if om_env.changed else '' }}"
+            chdir: /opt/platform
+          register: om_up
+          changed_when: om_up.stderr is search('Created|Recreated|Started')
+
+        - name: Wait for the OpenMetadata API to report its version
+          ansible.builtin.uri:
+            url: http://127.0.0.1:8585/api/v1/system/version
+            use_proxy: false
+            timeout: 10
+          register: om_version
+          until: om_version.status == 200 and om_version.json.version is defined
+          retries: 60
+          delay: 10
+          changed_when: false
+
+      rescue:
+        - name: Collect recent OpenMetadata logs
+          ansible.builtin.command:
+            cmd: timeout --kill-after=5s 20s docker compose logs --no-color --tail 40
+            chdir: /opt/platform
+          register: om_logs
+          changed_when: false
+          failed_when: false
+
+        - name: Report the OpenMetadata installation failure
+          ansible.builtin.fail:
+            msg: |
+              {{ ansible_failed_task.name }} failed.
+              {{ ansible_failed_result.msg | default('') }}
+              {{ om_logs.stdout | default('') }}
+              {{ om_logs.stderr | default('') }}
