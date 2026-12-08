@@ -1,0 +1,186 @@
+---
+- name: Install OpenMetadata and index the Trino marker
+  hosts: catalog
+  gather_facts: false
+  become: true
+  vars:
+    keys: /srv/platform/catalog-keys
+    compose: /opt/platform
+    api: http://127.0.0.1:8585/api/v1
+    admin_email: catalog-admin@open-metadata.org
+    marker: demo-trino.lakehouse.install.allowed
+  tasks:
+    - name: Create persistent private key directory
+      ansible.builtin.file:
+        path: "{{ keys }}"
+        state: directory
+        mode: '0700'
+
+    - name: Generate catalog credentials once on persistent disk
+      ansible.builtin.shell: |
+        set -eu
+        umask 077
+        cd "{{ keys }}"
+        secret() {
+          if [ ! -s "$1" ]; then
+            openssl rand "$2" 32 > "$1.tmp"
+            mv "$1.tmp" "$1"
+          fi
+        }
+        secret db-password -hex
+        secret admin-password -hex
+        secret fernet -base64
+        if [ ! -s private.der ]; then
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out private.pem.tmp
+          openssl pkcs8 -topk8 -nocrypt -in private.pem.tmp -outform DER -out private.tmp
+          mv private.tmp private.der
+          rm private.pem.tmp
+        fi
+        openssl pkey -inform DER -in private.der -pubout -outform DER -out public.tmp
+        mv public.tmp public.der
+        # The parent directory is root-only; containers mount individual files read-only.
+        chmod 0444 public.der private.der
+      changed_when: false
+
+    - name: Load catalog credentials
+      ansible.builtin.slurp:
+        src: "{{ keys }}/{{ item }}"
+      loop: [db-password, admin-password, fernet]
+      register: credentials
+      no_log: true
+
+    - name: Provision catalog DB and verify dedicated login
+      delegate_to: postgres
+      ansible.builtin.command:
+        chdir: /opt/platform
+        argv:
+          - docker
+          - compose
+          - exec
+          - -T
+          - postgres
+          - sh
+          - -ec
+          - |
+            read -r APP_PASSWORD
+            export APP_PASSWORD
+            psql -X -v ON_ERROR_STOP=1 -U postgres -v app=openmetadata -f /opt/provision.sql
+            PGPASSWORD="$APP_PASSWORD" psql -X -w -h localhost -U openmetadata -d openmetadata -c 'SELECT 1'
+        stdin: "{{ credentials.results[0].content | b64decode | trim }}"
+      no_log: true
+
+    - name: Set Linux map limit for OpenSearch
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/99-openmetadata.conf
+        content: "vm.max_map_count=262144\n"
+        mode: '0644'
+
+    - name: Apply Linux map limit
+      ansible.builtin.command: sysctl -p /etc/sysctl.d/99-openmetadata.conf
+      changed_when: false
+
+    - name: Install catalog Compose and ingestion config
+      ansible.builtin.copy:
+        src: "../compose/catalog/{{ item }}"
+        dest: "{{ compose }}/{{ item }}"
+        mode: '0644'
+      loop: [compose.yaml, trino.yaml]
+
+    - name: Read public Trino TLS certificate
+      delegate_to: trino
+      ansible.builtin.slurp:
+        src: /opt/platform/tls/server.crt
+      register: trino_cert
+
+    - name: Trust Trino certificate for metadata scan
+      ansible.builtin.copy:
+        dest: "{{ compose }}/trino.crt"
+        content: "{{ trino_cert.content | b64decode }}"
+        mode: '0644'
+
+    - name: Configure catalog DB, search, auth and signing keys
+      ansible.builtin.copy:
+        dest: "{{ compose }}/server.env"
+        mode: '0600'
+        content: |
+          DB_DRIVER_CLASS=org.postgresql.Driver
+          DB_SCHEME=postgresql
+          DB_HOST=dp-postgres
+          DB_PORT=5432
+          OM_DATABASE=openmetadata
+          DB_USER=openmetadata
+          DB_USER_PASSWORD={{ credentials.results[0].content | b64decode | trim }}
+          DB_PARAMS=sslmode=disable
+          DB_CONNECTION_POOL_MAX_SIZE=12
+          DB_CONNECTION_POOL_MIN_SIZE=2
+          DB_CONNECTION_POOL_INITIAL_SIZE=2
+          DB_CONNECTION_POOL_MIN_IDLE=2
+          SEARCH_TYPE=opensearch
+          ELASTICSEARCH_HOST=search
+          ELASTICSEARCH_PORT=9200
+          ELASTICSEARCH_SCHEME=http
+          AUTHORIZER_ADMIN_PRINCIPALS=[catalog-admin]
+          AUTHENTICATION_ENABLE_SELF_SIGNUP=false
+          RSA_PUBLIC_KEY_FILE_PATH=/keys/public.der
+          RSA_PRIVATE_KEY_FILE_PATH=/keys/private.der
+          FERNET_KEY={{ credentials.results[2].content | b64decode | trim }}
+          PIPELINE_SERVICE_CLIENT_ENABLED=false
+      no_log: true
+
+    - name: Start search and wait for cluster health
+      ansible.builtin.command:
+        chdir: "{{ compose }}"
+        cmd: docker compose up -d --wait --wait-timeout 300 search
+
+    - name: Run migrations before serving catalog traffic
+      ansible.builtin.command:
+        chdir: "{{ compose }}"
+        cmd: "{{ item }}"
+      loop:
+        - docker compose stop server
+        - docker compose run --rm migrate
+
+    - name: Seed admin before server first boot
+      ansible.builtin.command:
+        chdir: "{{ compose }}"
+        argv: [docker, compose, run, --rm, migrate, ./bootstrap/openmetadata-ops.sh, create-user, --admin, --user, "{{ admin_email }}", --password, "{{ credentials.results[1].content | b64decode | trim }}"]
+      no_log: true
+
+    - name: Wait for catalog API health
+      ansible.builtin.command:
+        chdir: "{{ compose }}"
+        cmd: docker compose up -d --wait --wait-timeout 420 server
+
+    - name: Open short-lived catalog session
+      ansible.builtin.uri:
+        url: "{{ api }}/users/login"
+        method: POST
+        body_format: json
+        body:
+          email: "{{ admin_email }}"
+          password: "{{ credentials.results[1].content | b64decode | trim | b64encode }}"
+      register: login
+      no_log: true
+
+    - name: Scan allowed Trino table using Ranger analyst login
+      when: lookup('ansible.builtin.env', 'LIFECYCLE_ACTION') != 'start'
+      ansible.builtin.command:
+        chdir: "{{ compose }}"
+        cmd: docker compose run --rm -e CATALOG_TOKEN -e TRINO_PASSWORD ingest
+      environment:
+        CATALOG_TOKEN: "{{ login.json.accessToken }}"
+        TRINO_PASSWORD: Admin1234567
+      no_log: true
+
+    - name: Verify exact table in catalog search including after restart
+      ansible.builtin.uri:
+        url: "{{ api }}/search/query?q=fullyQualifiedName%3A%22{{ marker }}%22&index=table_search_index&size=10"
+        headers:
+          Authorization: "Bearer {{ login.json.accessToken }}"
+      register: search_result
+      until: >-
+        search_result.status == 200 and
+        marker in (search_result.json.hits.hits | map(attribute='_source.fullyQualifiedName') | list)
+      retries: 25
+      delay: 5
+      no_log: true

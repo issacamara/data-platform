@@ -23,11 +23,14 @@ tunnel nifi     8443 18443;  bridge 28443 18443 localhost:8443
 tunnel trino    8443 19443;  bridge 29443 19443
 tunnel postgres 5432  5432
 tunnel hive     9083  9083
+tunnel ozone    8090  8090
+tunnel catalog  8585  8585
 tunnel ozone    9878  9878
 tunnel kafka    9092  9092
 
 cat <<'T'
 Web Preview -> "Change port", then open:
+  Ozone warehouse 8090 | OpenMetadata 8585
   Airflow 18080 | Atlas 21000 | Ranger 16080 | NiFi 28443 | Trino 29443
 TCP on localhost: Postgres 5432, Hive metastore 9083, Ozone S3 9878, Kafka 9092
 T

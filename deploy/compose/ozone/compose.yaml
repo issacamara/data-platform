@@ -58,6 +58,20 @@ services:
       WAITFOR: om:9862
     ports: ["9878:9878"]
 
+  browser:
+    image: rclone/rclone:1.73.0@sha256:9f59fda717a48aced38d7f27e9ec8fd9992b5651e7a03897bebf204d3a9197d6
+    restart: unless-stopped
+    command: [serve, http, "warehouse:warehouse", --addr, ":8090", --read-only, --dir-cache-time, 0s]
+    ports: ["8090:8090"]
+    environment:
+      RCLONE_CONFIG_WAREHOUSE_TYPE: s3
+      RCLONE_CONFIG_WAREHOUSE_PROVIDER: Other
+      RCLONE_CONFIG_WAREHOUSE_ENDPOINT: http://s3g:9878
+      RCLONE_CONFIG_WAREHOUSE_REGION: us-east-1
+      RCLONE_CONFIG_WAREHOUSE_FORCE_PATH_STYLE: "true"
+      RCLONE_CONFIG_WAREHOUSE_ACCESS_KEY_ID: hadoop
+      RCLONE_CONFIG_WAREHOUSE_SECRET_ACCESS_KEY: ozone-smoke
+
 volumes:
   scm-data: {}
   om-data: {}

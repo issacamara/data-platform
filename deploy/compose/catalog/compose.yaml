@@ -1,0 +1,49 @@
+x-server: &server
+  image: docker.getcollate.io/openmetadata/server:2.1.1@sha256:ea4869d6f36129ede1d33f2090c011bd436181718d70e8bbc061c075dd61d0bc
+  env_file: server.env
+  volumes:
+    - /srv/platform/catalog-keys/public.der:/keys/public.der:ro
+    - /srv/platform/catalog-keys/private.der:/keys/private.der:ro
+
+services:
+  search:
+    image: opensearchproject/opensearch:3.4.0@sha256:1647ce2e07371f1ac8bbad28890a64ef77c5a694a61f656120f0ace09e66bf48
+    environment:
+      discovery.type: single-node
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      DISABLE_SECURITY_PLUGIN: "true"
+      OPENSEARCH_JAVA_OPTS: "-Xms2g -Xmx2g"
+    volumes: [search-data:/usr/share/opensearch/data]
+    healthcheck:
+      test: [CMD-SHELL, "curl -fsS 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s' | grep -Eq '\"timed_out\" *: *false'"]
+      interval: 10s
+      timeout: 8s
+      retries: 24
+
+  migrate:
+    <<: *server
+    profiles: [setup]
+    command: ./bootstrap/openmetadata-ops.sh migrate
+
+  server:
+    <<: *server
+    depends_on:
+      search:
+        condition: service_healthy
+    ports: ["8585:8585"]
+    healthcheck:
+      test: [CMD, wget, -q, --spider, "http://localhost:8586/healthcheck"]
+      interval: 10s
+      timeout: 8s
+      retries: 36
+
+  ingest:
+    profiles: [jobs]
+    image: docker.getcollate.io/openmetadata/ingestion:2.1.1@sha256:2aaf4e034268d3ba35fdc6996ee96b85c1ffc02c1ce9a1e6c94077148571212e
+    entrypoint: [metadata, ingest, -c, /config/trino.yaml]
+    volumes:
+      - ./trino.yaml:/config/trino.yaml:ro
+      - ./trino.crt:/config/trino.crt:ro
+
+volumes:
+  search-data: {}

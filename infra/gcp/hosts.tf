@@ -9,6 +9,7 @@ locals {
     trino    = "e2-standard-2"
     nifi     = "e2-medium"
     atlas    = "e2-standard-4"
+    catalog  = "e2-standard-4"
     airflow  = "e2-medium"
   }
 }

@@ -80,6 +80,11 @@
           delay: 5
           changed_when: false
 
+        - name: Start warehouse browser
+          ansible.builtin.command:
+            cmd: docker compose up -d browser
+            chdir: /opt/platform
+
         - name: Write, read and remove a smoke object through the S3 gateway
           ansible.builtin.shell: |
             set -eu
@@ -91,6 +96,14 @@
             }
             trap 's3 -X DELETE "$object_url" >/dev/null' EXIT
             s3 -X PUT --data-binary "$payload" "$object_url"
+            test "$(s3 "$object_url")" = "$payload"
+            browser=http://127.0.0.1:8090
+            curl -fsS --max-time 15 "$browser/install-smoke/" | grep -F "${SMOKE_KEY##*/}" >/dev/null
+            test "$(curl -fsS --max-time 15 "$browser/$SMOKE_KEY")" = "$payload"
+            for method in PUT DELETE; do
+              status=$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' -X "$method" "$browser/$SMOKE_KEY")
+              case "$status" in 403|405) ;; *) exit 1 ;; esac
+            done
             test "$(s3 "$object_url")" = "$payload"
             s3 -X DELETE "$object_url"
             trap - EXIT

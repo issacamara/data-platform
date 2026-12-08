@@ -307,6 +307,12 @@
           ansible.builtin.assert:
             that: (airflow_dag.stdout ~ airflow_dag.stderr) is search('markers=42:7')
             fail_msg: "The PySpark job did not report the Iceberg markers."
+        - name: Resume DAGs paused by platform shutdown
+          ansible.builtin.command:
+            cmd: docker compose exec -T scheduler python - resume
+            chdir: /opt/platform
+            stdin: "{{ lookup('file', '../compose/airflow/drain.py') }}"
+
       rescue:
         - name: Collect Airflow evidence
           ansible.builtin.shell: |
