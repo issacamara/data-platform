@@ -1,0 +1,39 @@
+name: Catalog and lifecycle checks
+on:
+  pull_request:
+    paths:
+      - 'deploy/**'
+      - 'infra/gcp/**'
+      - '.github/workflows/catalog-lifecycle-checks.yml'
+permissions:
+  contents: read
+
+jobs:
+  lifecycle:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 deploy/tests/test_lifecycle.py
+
+  warehouse:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo mkdir -p /opt/platform
+      - run: ansible-playbook -i 'ozone,' -c local deploy/ansible/install-ozone.yml
+
+  catalog:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo bash deploy/tests/catalog-fixture.sh
+      - name: Migrate, ingest Trino metadata, and check search
+        run: ansible-playbook -i 'postgres,trino,catalog,' -c local deploy/ansible/install-catalog.yml
+      - name: Stop catalog and verify stored index after restart
+        env:
+          LIFECYCLE_ACTION: start
+        run: |
+          sudo docker compose --project-directory /opt/platform stop server search
+          ansible-playbook -i 'postgres,trino,catalog,' -c local deploy/ansible/install-catalog.yml

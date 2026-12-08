@@ -56,7 +56,7 @@ resource "google_compute_disk" "data" {
   for_each = local.hosts
   name     = "dp-${each.key}-data"
   type     = "pd-balanced"
-  size     = 30
+  size     = each.key == "catalog" ? 80 : 30
 }
 resource "google_compute_instance" "vm" {
   for_each     = local.hosts
@@ -86,12 +86,12 @@ resource "google_compute_instance" "vm" {
 locals {
   paths = {
     ssh      = { from = ["airflow"], to = ["host"], port = "22" }
-    postgres = { from = ["airflow", "hive", "ranger"], to = ["postgres"], port = "5432" }
+    postgres = { from = ["airflow", "hive", "ranger", "catalog"], to = ["postgres"], port = "5432" }
     kafka    = { from = ["nifi", "spark", "atlas"], to = ["kafka"], port = "9092" }
     s3       = { from = ["spark", "trino", "hive", "airflow"], to = ["ozone"], port = "9878" }
     catalog  = { from = ["spark", "trino"], to = ["hive"], port = "9083" }
     policy   = { from = ["trino"], to = ["ranger"], port = "6080" }
-    query    = { from = ["airflow"], to = ["trino"], port = "8443" }
+    query    = { from = ["airflow", "catalog"], to = ["trino"], port = "8443" }
   }
 }
 resource "google_compute_firewall" "internal" {
@@ -123,6 +123,17 @@ resource "google_compute_firewall" "iap" {
   allow {
     protocol = "tcp"
     ports    = ["22", "5432", "6080", "8080", "8443", "9083", "9092", "9878", "21000"]
+  }
+}
+resource "google_compute_firewall" "iap_browser" {
+  for_each      = { ozone = "8090", catalog = "8585" }
+  name          = "dp-iap-${each.key}-ui"
+  network       = google_compute_network.demo.id
+  source_ranges = ["35.235.240.0/20"]
+  target_tags   = ["dp-${each.key}"]
+  allow {
+    protocol = "tcp"
+    ports    = [each.value]
   }
 }
 output "private_ips" {

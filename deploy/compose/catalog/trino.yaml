@@ -1,0 +1,29 @@
+source:
+  type: trino
+  serviceName: demo-trino
+  serviceConnection:
+    config:
+      type: Trino
+      hostPort: dp-trino:8443
+      username: analyst
+      authType:
+        password: ${TRINO_PASSWORD}
+      catalog: lakehouse
+      verify: /config/trino.crt
+  sourceConfig:
+    config:
+      type: DatabaseMetadata
+      schemaFilterPattern:
+        includes: ['^install$']
+      tableFilterPattern:
+        includes: ['^allowed$']
+      markDeletedTables: false
+sink:
+  type: metadata-rest
+  config: {}
+workflowConfig:
+  openMetadataServerConfig:
+    hostPort: http://server:8585/api
+    authProvider: openmetadata
+    securityConfig:
+      jwtToken: ${CATALOG_TOKEN}

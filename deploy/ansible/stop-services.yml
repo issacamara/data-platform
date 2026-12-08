@@ -13,6 +13,21 @@
         path: /opt/platform/compose.yaml
       register: compose_file
 
+    - name: Check scheduler before draining Airflow
+      when: inventory_hostname == 'airflow' and compose_file.stat.exists
+      ansible.builtin.command:
+        cmd: docker compose ps --status running --services scheduler
+        chdir: /opt/platform
+      register: scheduler
+      changed_when: false
+
+    - name: Pause DAGs and drain dispatched tasks before stopping dependencies
+      when: inventory_hostname == 'airflow' and scheduler.stdout | default('') == 'scheduler'
+      ansible.builtin.command:
+        cmd: docker compose exec -T scheduler python - pause
+        chdir: /opt/platform
+        stdin: "{{ lookup('file', '../compose/airflow/drain.py') }}"
+
     - name: Stop containers and retain their volumes
       when: compose_file.stat.exists
       ansible.builtin.command:

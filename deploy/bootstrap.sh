@@ -89,28 +89,35 @@ if [[ "$operation" == stop ]]; then
 fi
 
 if [[ ${LIFECYCLE_ACTION:-} == start ]]; then
-  ansible platform -m ansible.builtin.wait_for_connection -a timeout=300
+  ansible "${BOOTSTRAP_HOSTS:-platform}" -m ansible.builtin.wait_for_connection -a timeout=300
 else
-  ansible-playbook deploy/ansible/bootstrap.yml
+  ansible-playbook deploy/ansible/bootstrap.yml --limit "${BOOTSTRAP_HOSTS:-platform}"
+fi
+limit=(--limit "${INSTALL_HOSTS:-platform}")
+if [[ ${JUMP_ONLY:-false} == true ]]; then
+  ansible-playbook deploy/ansible/stop-services.yml --limit airflow
 fi
 if [[ ${INSTALL_CORE:-false} == true ]]; then
-  timeout --kill-after=15s 15m ansible-playbook deploy/ansible/install-core.yml
+  timeout --kill-after=15s 15m ansible-playbook deploy/ansible/install-core.yml "${limit[@]}"
 fi
 if [[ ${INSTALL_OZONE:-false} == true ]]; then
-  timeout --kill-after=15s 12m ansible-playbook deploy/ansible/install-ozone.yml
+  timeout --kill-after=15s 12m ansible-playbook deploy/ansible/install-ozone.yml "${limit[@]}"
 fi
 if [[ ${INSTALL_ANALYTICS:-false} == true ]]; then
-  timeout --kill-after=15s 25m ansible-playbook deploy/ansible/install-analytics.yml
+  timeout --kill-after=15s 25m ansible-playbook deploy/ansible/install-analytics.yml "${limit[@]}"
 fi
 if [[ ${INSTALL_ACCESS:-false} == true ]]; then
-  timeout --kill-after=15s 20m ansible-playbook deploy/ansible/install-access.yml
+  timeout --kill-after=15s 20m ansible-playbook deploy/ansible/install-access.yml "${limit[@]}"
 fi
 if [[ ${INSTALL_NIFI:-false} == true ]]; then
-  timeout --kill-after=15s 15m ansible-playbook deploy/ansible/install-nifi.yml
+  timeout --kill-after=15s 15m ansible-playbook deploy/ansible/install-nifi.yml "${limit[@]}"
 fi
 if [[ ${INSTALL_ATLAS:-false} == true ]]; then
-  timeout --kill-after=15s 75m ansible-playbook deploy/ansible/install-atlas.yml
+  timeout --kill-after=15s 75m ansible-playbook deploy/ansible/install-atlas.yml "${limit[@]}"
 fi
 if [[ ${INSTALL_AIRFLOW:-false} == true ]]; then
-  timeout --kill-after=15s 30m ansible-playbook deploy/ansible/install-airflow.yml
+  timeout --kill-after=15s 30m ansible-playbook deploy/ansible/install-airflow.yml "${limit[@]}"
+fi
+if [[ ${INSTALL_CATALOG:-false} == true ]]; then
+  timeout --kill-after=15s 35m ansible-playbook deploy/ansible/install-catalog.yml "${limit[@]}"
 fi

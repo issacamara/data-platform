@@ -2,7 +2,7 @@
 
 Use a GitHub-hosted Ubuntu runner, one Compute Engine VM per server role, and Docker Compose on each host. Run all Terraform commands through GitHub Actions. Run other repository commands at the checkout root. Commands labeled **host** run on the named VM.
 
-## 1. Define the ten hosts
+## 1. Define eleven hosts
 
 Save as `infra/gcp/hosts.tf`. These demo sizes assume one job at a time. The 30 GiB data disk on each host holds Docker images and volumes. Increase Atlas disk or memory if its backing services need more during cold start.
 
@@ -18,6 +18,7 @@ locals {
     trino    = "e2-standard-2"
     nifi     = "e2-medium"
     atlas    = "e2-standard-4"
+    catalog  = "e2-standard-4"
     airflow  = "e2-medium"
   }
 }
@@ -34,7 +35,7 @@ gh run list --repo issacamara/data-platform --workflow runner-tools.yml --limit 
 
 The GitHub `demo` environment requires owner approval. Its Workload Identity Federation provider checks the immutable owner ID and the `main` branch. The state bucket is `gs://lakehouse-data-platform-tfstate-370806528729` in `europe-west1`. Terraform's GCS backend locks state automatically.
 
-The GitHub lifecycle service account can access the state bucket and inspect, start, and stop the ten named demo VMs in `europe-west1-b`. Step 3 uses the separate account configured as `GCP_TERRAFORM_SERVICE_ACCOUNT`, with the existing workload identity provider and access to the state bucket. Its custom Compute role is defined in `infra/gcp/iam/terraform-provisioner.yaml`. Temporary firewall changes and destroy need separate authorization.
+The GitHub lifecycle service account can access the state bucket and inspect, start, and stop the eleven named demo VMs in `europe-west1-b`. Step 3 uses the separate account configured as `GCP_TERRAFORM_SERVICE_ACCOUNT`, with the existing workload identity provider and access to the state bucket. Its custom Compute role is defined in `infra/gcp/iam/terraform-provisioner.yaml`. Temporary firewall changes and destroy need separate authorization.
 
 | Input | Example or purpose |
 | --- | --- |
@@ -122,7 +123,7 @@ resource "google_compute_disk" "data" {
   for_each = local.hosts
   name     = "dp-${each.key}-data"
   type     = "pd-balanced"
-  size     = 30
+  size     = each.key == "catalog" ? 80 : 30
 }
 resource "google_compute_instance" "vm" {
   for_each     = local.hosts
@@ -152,12 +153,12 @@ resource "google_compute_instance" "vm" {
 locals {
   paths = {
     ssh      = { from = ["airflow"], to = ["host"], port = "22" }
-    postgres = { from = ["airflow", "hive", "ranger"], to = ["postgres"], port = "5432" }
+    postgres = { from = ["airflow", "hive", "ranger", "catalog"], to = ["postgres"], port = "5432" }
     kafka    = { from = ["nifi", "spark", "atlas"], to = ["kafka"], port = "9092" }
     s3       = { from = ["spark", "trino", "hive", "airflow"], to = ["ozone"], port = "9878" }
     catalog  = { from = ["spark", "trino"], to = ["hive"], port = "9083" }
     policy   = { from = ["trino"], to = ["ranger"], port = "6080" }
-    query    = { from = ["airflow"], to = ["trino"], port = "8443" }
+    query    = { from = ["airflow", "catalog"], to = ["trino"], port = "8443" }
   }
 }
 resource "google_compute_firewall" "internal" {
@@ -373,6 +374,14 @@ On the Spark host it creates the `airflow-task` user. Its authorized key is rest
 
 The [ODCS workflow](.github/workflows/odcs-validate.yml) runs on pull requests that change `contracts/` and needs no VMs or approval. [`odcs-validate.sh`](deploy/tests/odcs-validate.sh) fetches the pinned ODCS v3.0.2 JSON Schema, validates each `contracts/*.odcs.yaml` file, and requires a copy without `kind` to fail. [`telecom-install.odcs.yaml`](contracts/telecom-install.odcs.yaml) is the valid example. The same workflow validates each `contracts/*.odps.yaml` product against the pinned ODPS v1.1.0 schema through the same script and negative check, and [`telecom-install.odps.yaml`](contracts/telecom-install.odps.yaml) is its valid example, whose output port points at that contract.
 
+### Warehouse browser and OpenMetadata
+
+Apply the updated [bootstrap IAM module](infra/gcp/bootstrap/) with its existing state before the first platform deploy. The VM lifecycle condition now includes `dp-catalog`. Run **Demo platform → deploy** once to upgrade an existing stack. This adds one private `e2-standard-4` VM and an 80 GiB persistent disk. Budget for compute while running and disk while stopped.
+
+In Cloud Shell, run `bash deploy/cloudshell/tunnels.sh`. Use Web Preview port **8090** to browse or download keys under `warehouse`. The signed S3 endpoint remains on 9878. Use port **8585** for OpenMetadata. Sign in as `catalog-admin@open-metadata.org`. An operator with sudo access on `dp-catalog` can read the generated password from `/srv/platform/catalog-keys/admin-password`. Back up this directory alongside PostgreSQL. It holds the DB login, JWT signing keys, and Fernet encryption key.
+
+The installer migrates a dedicated PostgreSQL database, starts OpenMetadata against private OpenSearch, and runs a one-shot Trino metadata scan with the existing Ranger analyst login. It checks search for `demo-trino.lakehouse.install.allowed`. Redeploy to refresh metadata. Start checks the persisted index before releasing Airflow. Atlas keeps its own storage.
+
 ## 6. Deploy, stop, start and destroy
 
 Dispatch [Demo platform](.github/workflows/platform.yml) from `main` once it is on the default branch. Each operation requires owner approval in the `demo` environment and shares the concurrency group used by provisioning and bootstrap.
@@ -380,7 +389,7 @@ Dispatch [Demo platform](.github/workflows/platform.yml) from `main` once it is 
 | GitHub environment variable | Used for |
 | --- | --- |
 | `GCP_TERRAFORM_SERVICE_ACCOUNT` | Terraform plan and apply during deploy. Uses the [provisioner role](infra/gcp/iam/terraform-provisioner.yaml). |
-| `GCP_SERVICE_ACCOUNT` | Read and change the power state of the ten demo VMs. |
+| `GCP_SERVICE_ACCOUNT` | Read and change the power state of the eleven demo VMs. |
 | `GCP_BOOTSTRAP_SERVICE_ACCOUNT` | Read Terraform outputs, look up the jump host, and manage per-run SSH ingress. Uses the [bootstrap role](infra/gcp/iam/bootstrap-firewall.yaml). |
 | `GCP_DESTROY_SERVICE_ACCOUNT` | Clean up stale runner ingress in `dp-demo` and apply a Terraform destroy plan. Configure this separate identity with the [destroyer role](infra/gcp/iam/terraform-destroyer.yaml), read/write access to the state bucket, and the existing workload identity provider. |
 
@@ -393,7 +402,7 @@ gh workflow run platform.yml --ref main -f action=start
 gh workflow run platform.yml --ref main -f action=destroy
 ```
 
-Dispatch one operation per milestone and wait for it to succeed before dispatching the next. `deploy` applies Terraform, starts any stopped VMs, bootstraps Docker, and installs and verifies the services in dependency order. `stop` stops the Compose services in reverse order, then stops the VMs with Airflow last so it can serve as the SSH jump host. Persistent disks and networking remain billable while stopped.
+Dispatch one operation per milestone and wait for it to succeed before dispatching the next. `deploy` applies Terraform, starts any stopped VMs, bootstraps Docker, and installs and verifies the services in dependency order. `stop` stops the Compose services in reverse order, then stops the VMs with Airflow last so it can serve as the SSH jump host. On resume, the jump host boots first. Each VM stage waits for its service checks before the next stage. Kafka and Atlas topic setup precede Atlas. Trino precedes catalog ingestion. Airflow scheduler starts last. Stop pauses enabled DAGs, waits for dispatched tasks to drain, then shuts down consumers before providers. Start restores DAGs paused by stop. A failed check halts later stages. Retry the same action after fixing the fault. Persistent disks and networking remain billable while stopped.
 
 A successful `start` verifies Spark and Trino can read marker `42`, Ranger explicitly denies the restricted table, Kafka still contains the NiFi record recorded by deploy, and Atlas can look up its existing dataset. `destroy` permanently deletes the managed demo infrastructure and disk data. It removes leftover runner SSH rules before deleting the VPC and checks that Terraform state is empty. The state bucket is kept for future deployments.
 

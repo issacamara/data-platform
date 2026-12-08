@@ -12,7 +12,7 @@ umask 077
 work_dir=$(mktemp -d "${RUNNER_TEMP:?}/demo-lifecycle.XXXXXX")
 trap 'rm -rf -- "$work_dir"' EXIT
 
-roles=(postgres kafka ozone hive spark ranger trino nifi atlas airflow)
+roles=(postgres kafka ozone hive spark ranger trino nifi atlas catalog airflow)
 compute_flags=(--project="$TF_VAR_project" --zone="$TF_VAR_zone" --quiet)
 
 with_credentials() {
@@ -86,6 +86,14 @@ if [[ "$action" == deploy ]]; then
   with_credentials "${PROVISION_CREDENTIALS:?}" provision
 fi
 
+# Stacks provisioned before the catalog release can still be stopped and resumed.
+if [[ "$action" != deploy ]]; then
+  catalog=$(with_credentials "$LIFECYCLE_CREDENTIALS" gcloud compute instances list \
+    --project="$TF_VAR_project" --filter="name=dp-catalog AND zone:($TF_VAR_zone)" --format='value(name)')
+  if [[ -z "$catalog" ]]; then
+    roles=(postgres kafka ozone hive spark ranger trino nifi atlas airflow)
+  fi
+fi
 with_credentials "$LIFECYCLE_CREDENTIALS" read_vm_statuses > "$work_dir/vms"
 if [[ "$action" == stop ]]; then
   running=()
@@ -112,16 +120,37 @@ if [[ "$action" == stop ]]; then
   done
   with_credentials "$LIFECYCLE_CREDENTIALS" gcloud compute instances stop dp-airflow "${compute_flags[@]}"
 else
-  stopped=()
-  while read -r role status; do
-    if [[ "$status" == TERMINATED ]]; then
-      stopped+=("dp-$role")
+  export LIFECYCLE_ACTION="$action"
+
+  stage() {
+    local install=$1 dependencies=$2 role
+    shift 2
+    local stopped=() hosts
+    for role in "$@"; do
+      if grep -Fxq "$role TERMINATED" "$work_dir/vms"; then stopped+=("dp-$role"); fi
+    done
+    if (( ${#stopped[@]} )); then
+      with_credentials "$LIFECYCLE_CREDENTIALS" gcloud compute instances start "${stopped[@]}" "${compute_flags[@]}"
     fi
-  done < "$work_dir/vms"
-  if grep -q ' TERMINATED$' "$work_dir/vms"; then
-    with_credentials "$LIFECYCLE_CREDENTIALS" gcloud compute instances start "${stopped[@]}" "${compute_flags[@]}"
-  fi
-  export INSTALL_CORE=true INSTALL_OZONE=true INSTALL_ANALYTICS=true INSTALL_ACCESS=true
-  export INSTALL_NIFI=true INSTALL_ATLAS=true INSTALL_AIRFLOW=true LIFECYCLE_ACTION="$action"
-  with_credentials "$BOOTSTRAP_CREDENTIALS" bash deploy/bootstrap.sh
+    for role in "$@"; do
+      sed -i.bak "s/^$role TERMINATED$/$role RUNNING/" "$work_dir/vms"
+    done
+    hosts=$(IFS=:; echo "$*")
+    with_credentials "$BOOTSTRAP_CREDENTIALS" env "$install=true" BOOTSTRAP_HOSTS="$hosts" \
+      INSTALL_HOSTS="$hosts${dependencies:+:$dependencies}" bash deploy/bootstrap.sh
+  }
+
+  stage JUMP_ONLY '' airflow
+  stage INSTALL_CORE '' postgres kafka
+  stage INSTALL_OZONE '' ozone
+  stage INSTALL_ANALYTICS '' hive
+  stage INSTALL_ANALYTICS '' spark
+  stage INSTALL_ACCESS '' ranger
+  stage INSTALL_ACCESS '' trino
+  stage INSTALL_NIFI kafka nifi
+  # Provision topics on the healthy broker before booting the Atlas VM.
+  stage INSTALL_ATLAS '' kafka
+  stage INSTALL_ATLAS '' atlas
+  if grep -q '^catalog ' "$work_dir/vms"; then stage INSTALL_CATALOG '' catalog; fi
+  stage INSTALL_AIRFLOW spark airflow
 fi
