@@ -6,7 +6,18 @@
   vars:
     dockerfile: "../../images/{{ inventory_hostname }}/Dockerfile"
     image_tag: "data-platform/{{ inventory_hostname }}:{{ lookup('ansible.builtin.file', dockerfile) | hash('sha256') }}"
+    catalog_secrets: "{{ lookup('ansible.builtin.env', 'DEMO_CATALOG_SECRETS') | from_json }}"
+    catalog_env: [CATALOG_USER, CATALOG_PASSWORD, OPENMETADATA_USER, OPENMETADATA_PASSWORD]
   tasks:
+    - name: Check Spark catalog credentials
+      when: inventory_hostname == 'spark'
+      ansible.builtin.assert:
+        that:
+          - catalog_secrets[item] is string
+          - catalog_secrets[item] | trim | length > 0
+      loop: "{{ catalog_env }}"
+      no_log: true
+
     - name: Protect service configuration
       ansible.builtin.file:
         path: /opt/platform
@@ -36,9 +47,16 @@
 
     - name: Configure the role image
       ansible.builtin.copy:
-        content: "{{ inventory_hostname | upper }}_IMAGE={{ image_tag }}\n"
+        content: |
+          {{ inventory_hostname | upper }}_IMAGE={{ image_tag }}
+          {% if inventory_hostname == 'spark' %}
+          {% for key in catalog_env %}
+          {{ key }}={{ catalog_secrets[key] | to_json | replace('$', '$$') }}
+          {% endfor %}
+          {% endif %}
         dest: /opt/platform/.env
         mode: '0600'
+      no_log: true
 
     - name: Copy role Compose file
       ansible.builtin.copy:

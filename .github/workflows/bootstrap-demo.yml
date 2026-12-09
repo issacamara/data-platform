@@ -80,4 +80,5 @@ jobs:
           DEMO_ACCESS_PASSWORDS: ${{ inputs.install_access && secrets.DEMO_ACCESS_PASSWORDS || '' }}
           DEMO_NIFI_SECRETS: ${{ inputs.install_nifi && secrets.DEMO_NIFI_SECRETS || '' }}
           DEMO_ATLAS_SECRETS: ${{ inputs.install_atlas && secrets.DEMO_ATLAS_SECRETS || '' }}
+          DEMO_CATALOG_SECRETS: ${{ inputs.install_analytics && secrets.DEMO_CATALOG_SECRETS || '' }}
         run: bash deploy/bootstrap.sh

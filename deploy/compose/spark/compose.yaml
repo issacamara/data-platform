@@ -5,6 +5,10 @@ services:
     restart: unless-stopped
     command: [sleep, infinity]
     environment:
+      CATALOG_USER: ${CATALOG_USER:-}
+      CATALOG_PASSWORD: ${CATALOG_PASSWORD:-}
+      OPENMETADATA_USER: ${OPENMETADATA_USER:-}
+      OPENMETADATA_PASSWORD: ${OPENMETADATA_PASSWORD:-}
       AWS_ACCESS_KEY_ID: hadoop
       AWS_SECRET_ACCESS_KEY: ozone-smoke
       AWS_REGION: us-east-1

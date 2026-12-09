@@ -136,6 +136,17 @@ resource "google_compute_firewall" "iap_browser" {
     ports    = [each.value]
   }
 }
+resource "google_compute_firewall" "catalog_internal" {
+  name          = "dp-catalog-internal"
+  description   = "Allow the demo subnet to reach OpenMetadata"
+  network       = google_compute_network.demo.id
+  source_ranges = [google_compute_subnetwork.demo.ip_cidr_range]
+  target_tags   = ["dp-catalog"]
+  allow {
+    protocol = "tcp"
+    ports    = ["8585"]
+  }
+}
 output "private_ips" {
   value = { for k, v in google_compute_address.private : k => v.address }
 }
