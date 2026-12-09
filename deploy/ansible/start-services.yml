@@ -30,7 +30,7 @@
     api_urls:
       ranger: http://127.0.0.1:6080/login.jsp
       trino: https://127.0.0.1:8443/v1/info
-      nifi: https://localhost:8443/nifi-api/access/config
+      nifi: https://localhost:8443/nifi/
       atlas: http://127.0.0.1:21000/api/atlas/admin/status
       airflow: http://127.0.0.1:8080/api/v2/monitor/health
   tasks:
