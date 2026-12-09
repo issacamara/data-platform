@@ -8,35 +8,58 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 GCLOUD = """#!/bin/bash
 set -eu
+if [[ $2 = firewall-rules ]]; then
+  [[ $3 = create || $3 = delete ]]
+  exit
+fi
 case "$3" in
   list) [[ ${LEGACY:-no} = yes ]] || echo dp-catalog ;;
   describe)
-    if [[ $RUNNING = all || " $RUNNING " = *" ${4#dp-} "* ]]; then
+    if [[ $* = *accessConfigs* ]]; then
+      echo 192.0.2.10
+    elif [[ $RUNNING = all || " $RUNNING " = *" ${4#dp-} "* ]]; then
       echo RUNNING
     else
       echo TERMINATED
     fi ;;
-  start|stop) echo "$3 $4" >> "$TRACE" ;;
+  start|stop)
+    operation=$3
+    shift 3
+    vms=()
+    while [[ ${1:-} = dp-* ]]; do
+      vms+=("$1")
+      shift
+    done
+    echo "$operation ${vms[*]}" >> "$TRACE" ;;
   *) exit 9 ;;
 esac
 """
-BOOTSTRAP = """#!/bin/bash
+ANSIBLE_PLAYBOOK = """#!/bin/bash
 set -eu
-[[ $1 = deploy/bootstrap.sh ]]
-if [[ ${2:-} = stop ]]; then
-  shift 2
-  echo "stop-services $*" >> "$TRACE"
-else
-  echo "check $BOOTSTRAP_HOSTS $INSTALL_HOSTS" >> "$TRACE"
-  [[ $BOOTSTRAP_HOSTS != "${FAIL_STAGE:-}" ]]
-fi
+hosts=${2#--limit=}
+case "$1" in
+  deploy/ansible/start-services.yml)
+    echo "start-services ${hosts//:/ }" >> "$TRACE"
+    [[ ${hosts//:/ } != "$FAIL_STAGE" ]] ;;
+  deploy/ansible/stop-services.yml) echo "stop-services $hosts" >> "$TRACE" ;;
+  *) exit 9 ;;
+esac
 """
 
 
 class TestLifecycle(unittest.TestCase):
     def run_action(self, action, running="", fail="", legacy=False):
         with tempfile.TemporaryDirectory() as tmp:
-            for name, body in (("gcloud", GCLOUD), ("bash", BOOTSTRAP)):
+            stubs = {
+                "gcloud": GCLOUD,
+                "ansible-playbook": ANSIBLE_PLAYBOOK,
+                "ansible": '#!/bin/bash\necho "wait-for-ssh $1" >> "$TRACE"\n',
+                "terraform": '#!/bin/bash\n[[ $2 = init || $2 = output ]]\n',
+                "jq": "#!/bin/bash\nprintf '[platform]\\nairflow\\n'\n",
+                "ssh-keygen": "#!/bin/bash\nexit 0\n",
+                "curl": "#!/bin/bash\necho 192.0.2.20\n",
+            }
+            for name, body in stubs.items():
                 path = Path(tmp, name)
                 path.write_text(body)
                 path.chmod(0o755)
@@ -44,8 +67,7 @@ class TestLifecycle(unittest.TestCase):
             trace.touch()
             env = dict.fromkeys(
                 "TF_STATE_BUCKET TF_VAR_project TF_VAR_zone SSH_PRIVATE_KEY "
-                "LIFECYCLE_CREDENTIALS BOOTSTRAP_CREDENTIALS KAFKA_CLUSTER_ID "
-                "DEMO_DATABASE_PASSWORDS DEMO_ACCESS_PASSWORDS DEMO_NIFI_SECRETS DEMO_ATLAS_SECRETS".split(),
+                "LIFECYCLE_CREDENTIALS BOOTSTRAP_CREDENTIALS GITHUB_RUN_ID GITHUB_RUN_ATTEMPT".split(),
                 "test",
             )
             env.update(PATH=tmp + ":" + os.environ["PATH"], RUNNER_TEMP=tmp, TRACE=str(trace),
@@ -56,32 +78,52 @@ class TestLifecycle(unittest.TestCase):
 
     def test_cold_start(self):
         steps = self.run_action("start")
-        self.assertEqual(steps[:2], ["start dp-airflow", "check airflow airflow"])
-        self.assertLess(steps.index("check kafka kafka"), steps.index("start dp-atlas"))
-        self.assertLess(steps.index("check trino trino"), steps.index("start dp-catalog"))
-        self.assertEqual(steps[-1], "check airflow airflow:spark")
+        self.assertEqual(steps[:2], ["start dp-airflow", "wait-for-ssh airflow"])
+        self.assertEqual([s for s in steps if s.startswith("start-services ")], [
+            "start-services postgres kafka", "start-services ozone", "start-services hive",
+            "start-services spark", "start-services ranger", "start-services trino",
+            "start-services nifi", "start-services atlas", "start-services catalog",
+            "start-services airflow",
+        ])
+        self.assertLess(steps.index("start-services postgres kafka"), steps.index("start dp-atlas"))
+        self.assertLess(steps.index("start-services trino"), steps.index("start dp-catalog"))
+        self.assertEqual(steps[-1], "start-services airflow")
         self.assertEqual(steps.count("start dp-airflow"), 1)
-        self.assertEqual(steps.count("start dp-kafka"), 0)  # batched with PostgreSQL
+        self.assertIn("start dp-postgres dp-kafka", steps)
 
     def test_failed_foundation(self):
-        steps = self.run_action("start", fail="postgres:kafka")
-        self.assertEqual(steps[-1], "check postgres:kafka postgres:kafka")
+        steps = self.run_action("start", fail="postgres kafka")
+        self.assertEqual(steps[-1], "start-services postgres kafka")
         self.assertNotIn("start dp-atlas", steps)
 
     def test_partial_retry(self):
         steps = self.run_action("start", running="airflow postgres kafka ozone")
         self.assertEqual(next(s for s in steps if s.startswith("start ")), "start dp-hive")
-        self.assertIn("check postgres:kafka postgres:kafka", steps)
+        self.assertIn("start-services postgres kafka", steps)
+
+    def test_repeat_start_on_running_vms(self):
+        steps = self.run_action("start", running="all")
+        self.assertEqual(steps, [
+            step for step in self.run_action("start") if not step.startswith("start dp-")
+        ])
+
+    def test_legacy_start_without_catalog(self):
+        steps = self.run_action("start", legacy=True)
+        self.assertNotIn("start dp-catalog", steps)
+        self.assertNotIn("start-services catalog", steps)
+        self.assertEqual(steps[-1], "start-services airflow")
 
     def test_stop_order(self):
         steps = self.run_action("stop", running="all")
-        self.assertEqual(steps[0], "stop-services airflow catalog atlas nifi trino ranger spark hive ozone kafka postgres")
+        self.assertEqual([s for s in steps if s.startswith("stop-services ")], [
+            f"stop-services {role}" for role in "airflow catalog atlas nifi trino ranger spark hive ozone kafka postgres".split()
+        ])
         self.assertLess(steps.index("stop dp-atlas"), steps.index("stop dp-kafka"))
         self.assertEqual(steps[-1], "stop dp-airflow")
 
     def test_partial_legacy_stop(self):
         self.assertEqual(self.run_action("stop", running="kafka", legacy=True), [
-            "start dp-airflow", "stop-services airflow kafka", "stop dp-kafka", "stop dp-airflow",
+            "start dp-airflow", "stop-services airflow", "stop-services kafka", "stop dp-kafka", "stop dp-airflow",
         ])
 
 

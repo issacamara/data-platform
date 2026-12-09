@@ -78,11 +78,9 @@ if [[ "$action" == destroy ]]; then
 fi
 
 : "${LIFECYCLE_CREDENTIALS:?}" "${BOOTSTRAP_CREDENTIALS:?}"
-if [[ "$action" == deploy || "$action" == start ]]; then
+if [[ "$action" == deploy ]]; then
   : "${KAFKA_CLUSTER_ID:?}" "${DEMO_DATABASE_PASSWORDS:?}" "${DEMO_ACCESS_PASSWORDS:?}"
   : "${DEMO_NIFI_SECRETS:?}" "${DEMO_ATLAS_SECRETS:?}"
-fi
-if [[ "$action" == deploy ]]; then
   with_credentials "${PROVISION_CREDENTIALS:?}" provision
 fi
 
@@ -95,6 +93,21 @@ if [[ "$action" != deploy ]]; then
   fi
 fi
 with_credentials "$LIFECYCLE_CREDENTIALS" read_vm_statuses > "$work_dir/vms"
+
+boot_vms() {
+  local role stopped=()
+  for role in "$@"; do
+    if grep -Fxq "$role TERMINATED" "$work_dir/vms"; then stopped+=("dp-$role"); fi
+  done
+  if (( ${#stopped[@]} )); then
+    with_credentials "$LIFECYCLE_CREDENTIALS" gcloud compute instances start "${stopped[@]}" "${compute_flags[@]}"
+    for role in "${stopped[@]}"; do
+      role=${role#dp-}
+      sed -i.bak "s/^$role TERMINATED$/$role RUNNING/" "$work_dir/vms"
+    done
+  fi
+}
+
 if [[ "$action" == stop ]]; then
   running=()
   airflow_status=$(awk '$1 == "airflow" {print $2}' "$work_dir/vms")
@@ -112,29 +125,32 @@ if [[ "$action" == stop ]]; then
     with_credentials "$LIFECYCLE_CREDENTIALS" gcloud compute instances start dp-airflow "${compute_flags[@]}"
     running=(airflow "${running[@]}")
   fi
-  with_credentials "$BOOTSTRAP_CREDENTIALS" bash deploy/bootstrap.sh stop "${running[@]}"
+  with_credentials "$BOOTSTRAP_CREDENTIALS" bash deploy/remote.sh stop "${running[@]}"
   for role in "${running[@]}"; do
     if [[ "$role" != airflow ]]; then
       with_credentials "$LIFECYCLE_CREDENTIALS" gcloud compute instances stop "dp-$role" "${compute_flags[@]}"
     fi
   done
   with_credentials "$LIFECYCLE_CREDENTIALS" gcloud compute instances stop dp-airflow "${compute_flags[@]}"
+elif [[ "$action" == start ]]; then
+  start_services() {
+    boot_vms "$@"
+    with_credentials "$BOOTSTRAP_CREDENTIALS" bash deploy/remote.sh start "$@"
+  }
+
+  boot_vms airflow
+  with_credentials "$BOOTSTRAP_CREDENTIALS" bash deploy/remote.sh wait-for-ssh airflow
+  start_services postgres kafka
+  for role in "${roles[@]:2}"; do
+    start_services "$role"
+  done
 else
-  export LIFECYCLE_ACTION="$action"
+  export LIFECYCLE_ACTION=deploy
 
   stage() {
-    local install=$1 dependencies=$2 role
+    local install=$1 dependencies=$2 hosts
     shift 2
-    local stopped=() hosts
-    for role in "$@"; do
-      if grep -Fxq "$role TERMINATED" "$work_dir/vms"; then stopped+=("dp-$role"); fi
-    done
-    if (( ${#stopped[@]} )); then
-      with_credentials "$LIFECYCLE_CREDENTIALS" gcloud compute instances start "${stopped[@]}" "${compute_flags[@]}"
-    fi
-    for role in "$@"; do
-      sed -i.bak "s/^$role TERMINATED$/$role RUNNING/" "$work_dir/vms"
-    done
+    boot_vms "$@"
     hosts=$(IFS=:; echo "$*")
     with_credentials "$BOOTSTRAP_CREDENTIALS" env "$install=true" BOOTSTRAP_HOSTS="$hosts" \
       INSTALL_HOSTS="$hosts${dependencies:+:$dependencies}" bash deploy/bootstrap.sh
