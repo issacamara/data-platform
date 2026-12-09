@@ -74,6 +74,10 @@ def main():
         ("demo-analyst-execute", {"queryid": "*"}, "execute", False),
         ("demo-analyst-identity", {"trinouser": "analyst"}, "impersonate", False),
         ("demo-analyst-catalog", {"catalog": "lakehouse"}, "use", False),
+        ("demo-analyst-catalog-metadata", {
+            "catalog": "lakehouse", "schema": "information_schema",
+            "table": ["schemata", "tables", "columns", "views"], "column": "*",
+        }, "select", False),
         ("demo-analyst-allowed", {
             "catalog": "lakehouse", "schema": "install", "table": "allowed", "column": "*",
         }, "select", False),
@@ -82,6 +86,10 @@ def main():
         }, "select", True),
     )
     for name, resources, access, deny in policies:
+        resources = {
+            key: value if isinstance(value, list) else [value]
+            for key, value in resources.items()
+        }
         items_key = "denyPolicyItems" if deny else "policyItems"
         item = {"users": ["analyst"], "accesses": [{"type": access, "isAllowed": True}]}
         deployed = next(
@@ -91,10 +99,10 @@ def main():
                     policy.get("policyType") in (None, 0)
                     and set(policy["resources"]) == set(resources)
                     and all(
-                        policy["resources"][key]["values"] == [value]
+                        set(policy["resources"][key]["values"]) == set(values)
                         and not policy["resources"][key].get("isExcludes")
                         and not policy["resources"][key].get("isRecursive")
-                        for key, value in resources.items()
+                        for key, values in resources.items()
                     )
                 )
             ),
@@ -124,8 +132,8 @@ def main():
                 "isEnabled": True,
                 "isAuditEnabled": False,
                 "resources": {
-                    key: {"values": [value], "isExcludes": False, "isRecursive": False}
-                    for key, value in resources.items()
+                    key: {"values": values, "isExcludes": False, "isRecursive": False}
+                    for key, values in resources.items()
                 },
                 items_key: [item],
             },
