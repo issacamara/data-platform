@@ -88,4 +88,5 @@ jobs:
           DEMO_ACCESS_PASSWORDS: ${{ inputs.action == 'deploy' && secrets.DEMO_ACCESS_PASSWORDS || '' }}
           DEMO_NIFI_SECRETS: ${{ inputs.action == 'deploy' && secrets.DEMO_NIFI_SECRETS || '' }}
           DEMO_ATLAS_SECRETS: ${{ inputs.action == 'deploy' && secrets.DEMO_ATLAS_SECRETS || '' }}
+          DEMO_CATALOG_SECRETS: ${{ inputs.action == 'deploy' && secrets.DEMO_CATALOG_SECRETS || '' }}
         run: bash deploy/lifecycle.sh "$ACTION"

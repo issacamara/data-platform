@@ -19,7 +19,7 @@ def main(bucket, version, layer, job):
     for value in (bucket, version, layer, job):
         if not SAFE.match(value):
             raise SystemExit(f"rejected argument {value!r}")
-    if layer not in ("setup", "bronze", "silver", "gold"):
+    if layer not in ("setup", "bronze", "silver", "gold", "dq"):
         raise SystemExit(f"rejected layer {layer!r}")
 
     spark = SparkSession.builder.appName(f"{bucket}:{layer}.{job}").getOrCreate()

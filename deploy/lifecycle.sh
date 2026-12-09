@@ -80,7 +80,7 @@ fi
 : "${LIFECYCLE_CREDENTIALS:?}" "${BOOTSTRAP_CREDENTIALS:?}"
 if [[ "$action" == deploy ]]; then
   : "${KAFKA_CLUSTER_ID:?}" "${DEMO_DATABASE_PASSWORDS:?}" "${DEMO_ACCESS_PASSWORDS:?}"
-  : "${DEMO_NIFI_SECRETS:?}" "${DEMO_ATLAS_SECRETS:?}"
+  : "${DEMO_NIFI_SECRETS:?}" "${DEMO_ATLAS_SECRETS:?}" "${DEMO_CATALOG_SECRETS:?}"
   with_credentials "${PROVISION_CREDENTIALS:?}" provision
 fi
 

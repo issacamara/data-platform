@@ -285,7 +285,7 @@ The isolated demo uses Ozone simple mode with an S3 endpoint at `http://dp-ozone
 
 ### Hive Metastore and Spark with Iceberg
 
-After PostgreSQL and Ozone pass their checks, dispatch the analytics install through the `demo` approval gate.
+After PostgreSQL and Ozone pass their checks, set the [Spark catalog credentials](#data-product-quality-jobs) and dispatch the analytics install through the `demo` approval gate.
 
 ```bash
 gh workflow run bootstrap-demo.yml --ref main -f install_analytics=true
@@ -381,6 +381,21 @@ Apply the updated [bootstrap IAM module](infra/gcp/bootstrap/) with its existing
 In Cloud Shell, run `bash deploy/cloudshell/tunnels.sh`. Use Web Preview port **8090** to browse or download keys under `warehouse`. The signed S3 endpoint remains on 9878. Use port **8585** for OpenMetadata. Sign in as `catalog-admin@open-metadata.org`. An operator with sudo access on `dp-catalog` can read the generated password from `/srv/platform/catalog-keys/admin-password`. Back up this directory alongside PostgreSQL. It holds the DB login, JWT signing keys, and Fernet encryption key.
 
 The installer migrates a dedicated PostgreSQL database, starts OpenMetadata against private OpenSearch, and runs a one-shot Trino metadata scan with the existing Ranger analyst login. It checks search for `demo-trino.lakehouse.install.allowed`. Redeploy to refresh metadata. Start checks the persisted index before releasing Airflow. Atlas keeps its own storage.
+
+### Data product quality jobs
+
+Set the `DEMO_CATALOG_SECRETS` JSON secret in the GitHub `demo` environment with `CATALOG_USER`, `CATALOG_PASSWORD`, `OPENMETADATA_USER`, and `OPENMETADATA_PASSWORD`. Use the active Atlas and OpenMetadata logins. For the existing OpenMetadata demo admin, use `catalog-admin@open-metadata.org` and the password in `/srv/platform/catalog-keys/admin-password` on `dp-catalog`. New catalog installs use the secret to seed the admin password. Spark stores these credentials in its root-only `/opt/platform/.env`.
+
+If `dp-catalog-internal` was created by hand, import it once into the initialized demo Terraform state before applying any plan that adds the rule. Use the same project, state bucket, and input variables as the demo Terraform workflow.
+
+```bash
+terraform -chdir=infra/gcp import google_compute_firewall.catalog_internal \
+  "projects/${TF_VAR_project}/global/firewalls/dp-catalog-internal"
+```
+
+With the catalogs running, use `bootstrap-demo.yml` on `main` with `install_analytics=true` and `install_airflow=true` to refresh the Spark runner and SSH wrapper. From the Spark container, check TCP connections to `dp-atlas.<suffix>:21000` and `dp-catalog.<suffix>:8585`, where `<suffix>` is `<zone>.c.<project>.internal`.
+
+Trigger a product DAG. Check that `dq.bronze`, `dq.silver`, and `dq.gold` pass. Check the gold task log for `dq scores not pushed`, the Atlas gold table for `dq_*` attributes, and the OpenMetadata gold table for a `Data quality:` line. Verify `dp_customer_profile`, `dp_network_usage`, `dp_billing_invoices`, and `dp_churn_risk` stay unpaused.
 
 ## 6. Deploy, stop, start and destroy
 

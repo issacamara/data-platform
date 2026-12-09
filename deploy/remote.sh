@@ -17,6 +17,9 @@ if [[ "$operation" == install ]]; then
   if [[ ${INSTALL_ANALYTICS:-false} == true || ${INSTALL_AIRFLOW:-false} == true ]]; then
     : "${DEMO_DATABASE_PASSWORDS:?}"
   fi
+  if [[ ${INSTALL_ANALYTICS:-false} == true ]]; then
+    : "${DEMO_CATALOG_SECRETS:?}"
+  fi
   if [[ ${INSTALL_ACCESS:-false} == true ]]; then
     : "${DEMO_DATABASE_PASSWORDS:?}" "${DEMO_ACCESS_PASSWORDS:?}"
   fi
