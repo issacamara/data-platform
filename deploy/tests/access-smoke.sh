@@ -90,3 +90,8 @@ if run_query 'SELECT marker FROM lakehouse.install.restricted' > "$smoke_dir/den
   exit 1
 fi
 grep -E 'Access Denied: Cannot select.*\brestricted\b' "$smoke_dir/denied"
+
+run_query "SELECT schema_name FROM lakehouse.information_schema.schemata WHERE schema_name = 'install'" |
+  grep -Fx install
+run_query "SELECT table_name FROM lakehouse.information_schema.tables WHERE table_schema = 'install' AND table_name = 'allowed'" |
+  grep -Fx allowed
