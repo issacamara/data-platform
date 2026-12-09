@@ -32,8 +32,22 @@ jobs:
       - name: Migrate, ingest Trino metadata, and check search
         run: ansible-playbook -i 'postgres,trino,catalog,' -c local deploy/ansible/install-catalog.yml
       - name: Stop catalog and verify stored index after restart
-        env:
-          LIFECYCLE_ACTION: start
         run: |
-          sudo docker compose --project-directory /opt/platform stop server search
-          ansible-playbook -i 'postgres,trino,catalog,' -c local deploy/ansible/install-catalog.yml
+          compose=(sudo docker compose --project-directory /opt/platform)
+          before=$("${compose[@]}" ps -aq search server | sort)
+          "${compose[@]}" stop server search
+          printf '[platform]\ncatalog\n' > "$RUNNER_TEMP/catalog-inventory.ini"
+          ansible-playbook -i "$RUNNER_TEMP/catalog-inventory.ini" -c local deploy/ansible/start-services.yml
+          test "$before" = "$("${compose[@]}" ps -q search server | sort)"
+          ansible-playbook -i "$RUNNER_TEMP/catalog-inventory.ini" -c local deploy/ansible/start-services.yml
+          test "$before" = "$("${compose[@]}" ps -q search server | sort)"
+
+          api=http://127.0.0.1:8585/api/v1
+          token=$(sudo cat /srv/platform/catalog-keys/admin-password | tr -d '\n' | base64 -w0 |
+            jq -Rs '{email:"catalog-admin@open-metadata.org", password:.}' |
+            curl -fsS -H 'Content-Type: application/json' -d @- "$api/users/login" |
+            jq -er .accessToken)
+          curl -fsS -H "Authorization: Bearer $token" --get \
+            --data-urlencode 'q=fullyQualifiedName:"demo-trino.lakehouse.install.allowed"' \
+            --data-urlencode 'index=table_search_index' "$api/search/query" |
+            jq -e 'any(.hits.hits[]; ._source.fullyQualifiedName == "demo-trino.lakehouse.install.allowed")'

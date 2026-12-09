@@ -54,7 +54,7 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
           export_environment_variables: false
-      - name: Authenticate SSH bootstrap operator
+      - name: Authenticate SSH operator
         id: bootstrap
         if: inputs.action != 'destroy'
         uses: google-github-actions/auth@v3
@@ -83,9 +83,9 @@ jobs:
           LIFECYCLE_CREDENTIALS: ${{ steps.lifecycle.outputs.credentials_file_path }}
           BOOTSTRAP_CREDENTIALS: ${{ steps.bootstrap.outputs.credentials_file_path }}
           DESTROY_CREDENTIALS: ${{ steps.destroy.outputs.credentials_file_path }}
-          KAFKA_CLUSTER_ID: ${{ vars.KAFKA_CLUSTER_ID }}
-          DEMO_DATABASE_PASSWORDS: ${{ (inputs.action == 'deploy' || inputs.action == 'start') && secrets.DEMO_DATABASE_PASSWORDS || '' }}
-          DEMO_ACCESS_PASSWORDS: ${{ (inputs.action == 'deploy' || inputs.action == 'start') && secrets.DEMO_ACCESS_PASSWORDS || '' }}
-          DEMO_NIFI_SECRETS: ${{ (inputs.action == 'deploy' || inputs.action == 'start') && secrets.DEMO_NIFI_SECRETS || '' }}
-          DEMO_ATLAS_SECRETS: ${{ (inputs.action == 'deploy' || inputs.action == 'start') && secrets.DEMO_ATLAS_SECRETS || '' }}
+          KAFKA_CLUSTER_ID: ${{ inputs.action == 'deploy' && vars.KAFKA_CLUSTER_ID || '' }}
+          DEMO_DATABASE_PASSWORDS: ${{ inputs.action == 'deploy' && secrets.DEMO_DATABASE_PASSWORDS || '' }}
+          DEMO_ACCESS_PASSWORDS: ${{ inputs.action == 'deploy' && secrets.DEMO_ACCESS_PASSWORDS || '' }}
+          DEMO_NIFI_SECRETS: ${{ inputs.action == 'deploy' && secrets.DEMO_NIFI_SECRETS || '' }}
+          DEMO_ATLAS_SECRETS: ${{ inputs.action == 'deploy' && secrets.DEMO_ATLAS_SECRETS || '' }}
         run: bash deploy/lifecycle.sh "$ACTION"

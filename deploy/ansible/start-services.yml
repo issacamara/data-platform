@@ -1,0 +1,143 @@
+---
+- name: Start existing Compose services on the demo host
+  hosts: platform
+  gather_facts: false
+  become: true
+  module_defaults:
+    ansible.builtin.command:
+      chdir: /opt/platform
+  vars:
+    first_service:
+      ozone: scm
+      catalog: search
+    command_checks:
+      postgres:
+        - docker compose exec -T postgres pg_isready -h 127.0.0.1 -U postgres
+      kafka:
+        - docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list
+      ozone:
+        - docker compose exec -T scm ozone admin safemode wait --timeout 15
+        - >-
+          curl --silent --show-error --fail --head --connect-timeout 5 --max-time 12
+          --aws-sigv4 aws:amz:us-east-1:s3 --user hadoop:ozone-smoke http://127.0.0.1:9878/warehouse
+      spark:
+        - docker compose exec -T spark /opt/spark/bin/spark-submit --version
+      catalog:
+        - docker compose exec -T server wget -q --spider http://localhost:8586/healthcheck
+    api_urls:
+      ranger: http://127.0.0.1:6080/login.jsp
+      trino: https://127.0.0.1:8443/v1/info
+      nifi: https://localhost:8443/nifi-api/access/config
+      atlas: http://127.0.0.1:21000/api/atlas/admin/status
+      airflow: http://127.0.0.1:8080/api/v2/monitor/health
+  tasks:
+    - name: Wait for SSH
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+
+    - name: Check whether the Compose project was installed
+      ansible.builtin.stat:
+        path: /opt/platform/compose.yaml
+      register: compose_file
+
+    - name: Require an installed Compose project
+      ansible.builtin.assert:
+        that: compose_file.stat.exists
+        fail_msg: "Missing /opt/platform/compose.yaml on {{ inventory_hostname }}. Run deploy to install services."
+
+    - name: Start Docker
+      ansible.builtin.systemd_service:
+        name: docker
+        state: started
+
+    - name: List configured Compose services
+      ansible.builtin.command: docker compose config --services
+      register: configured
+      changed_when: false
+
+    - name: List existing Compose services
+      ansible.builtin.command: docker compose ps --all --services
+      register: existing
+      changed_when: false
+
+    - name: Require existing containers for every configured service
+      vars:
+        missing: "{{ configured.stdout_lines | difference(existing.stdout_lines) | sort | join(', ') }}"
+      ansible.builtin.assert:
+        that: missing == ''
+        fail_msg: "Missing containers on {{ inventory_hostname }} for {{ missing }}. Run deploy to repair the project."
+
+    - name: Start the local dependency first
+      when: inventory_hostname in first_service
+      ansible.builtin.command: "timeout 60s docker compose start {{ first_service[inventory_hostname] }}"
+      register: dependency_start
+      changed_when: dependency_start.stderr is search('Started')
+
+    - name: Wait for OpenSearch to become healthy
+      when: inventory_hostname == 'catalog'
+      ansible.builtin.command:
+        argv: [docker, compose, ps, --format, '{{ "{{.Health}}" }}', search]
+      register: search_health
+      until: search_health.rc == 0 and search_health.stdout | trim == 'healthy'
+      retries: 60
+      delay: 5
+      changed_when: false
+
+    - name: Start existing containers
+      ansible.builtin.command: timeout 120s docker compose start
+      register: compose_start
+      changed_when: compose_start.stderr is search('Started')
+
+    - name: Wait for the Hive Metastore listener
+      when: inventory_hostname == 'hive'
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 9083
+        timeout: 300
+
+    - name: Wait for service commands to succeed
+      ansible.builtin.command: "timeout --kill-after=5s 30s {{ item }}"
+      loop: "{{ command_checks.get(inventory_hostname, []) }}"
+      register: service_check
+      until: service_check.rc == 0
+      retries: 20
+      delay: 5
+      changed_when: false
+
+    - name: Wait for the service API
+      when: inventory_hostname in api_urls
+      ansible.builtin.uri:
+        url: "{{ api_urls[inventory_hostname] }}"
+        use_proxy: false
+        validate_certs: false  # Local endpoints use demo certificates.
+        timeout: 5
+        url_username: "{{ 'admin' if inventory_hostname == 'atlas' else omit }}"
+        url_password: "{{ atlas_admin_password if inventory_hostname == 'atlas' else omit }}"
+        force_basic_auth: "{{ inventory_hostname == 'atlas' }}"
+      register: api_result
+      until:
+        - api_result.status | default(-1) == 200
+        - inventory_hostname != 'atlas' or api_result.json.Status | default('') == 'ACTIVE'
+        - inventory_hostname != 'trino' or not (api_result.json.starting | default(true))
+        - inventory_hostname != 'airflow' or api_result.json.metadatabase.status | default('') == 'healthy'
+        - inventory_hostname != 'airflow' or api_result.json.scheduler.status | default('') == 'healthy'
+        - inventory_hostname != 'airflow' or api_result.json.dag_processor.status | default('') == 'healthy'
+      retries: "{{ 90 if inventory_hostname == 'atlas' else 60 }}"
+      delay: "{{ 10 if inventory_hostname == 'atlas' else 5 }}"
+      no_log: "{{ inventory_hostname == 'atlas' }}"
+
+    - name: Verify all configured services are running
+      ansible.builtin.command: docker compose ps --status running --services
+      register: running
+      until: running.rc == 0 and configured.stdout_lines | difference(running.stdout_lines) | length == 0
+      retries: 6
+      delay: 5
+      changed_when: false
+
+    - name: Resume DAGs paused by platform shutdown
+      when: inventory_hostname == 'airflow'
+      ansible.builtin.command:
+        cmd: docker compose exec -T scheduler python - resume
+        stdin: "{{ lookup('file', '../compose/airflow/drain.py') }}"
+      register: airflow_resume
+      changed_when: airflow_resume.stdout is search('Resumed DAGs paused by platform shutdown')

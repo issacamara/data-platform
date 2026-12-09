@@ -47,3 +47,4 @@ elif sys.argv[1] == "resume" and saved.exists():
     with create_session() as session:
         set_paused(session, json.loads(saved.read_text()), False)
     saved.unlink()
+    print("Resumed DAGs paused by platform shutdown")
