@@ -10,20 +10,23 @@
     first_service:
       ozone: scm
       catalog: search
+    # Keep SSH stdin detached for probes that only need container output.
     command_checks:
       postgres:
-        - docker compose exec -T postgres pg_isready -h 127.0.0.1 -U postgres
+        - docker compose exec -T --interactive=false postgres pg_isready -h 127.0.0.1 -U postgres
       kafka:
-        - docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list
+        - >-
+          docker compose exec -T --interactive=false kafka /opt/kafka/bin/kafka-topics.sh
+          --bootstrap-server localhost:9092 --list
       ozone:
-        - docker compose exec -T scm ozone admin safemode wait --timeout 15
+        - docker compose exec -T --interactive=false scm ozone admin safemode wait --timeout 15
         - >-
           curl --silent --show-error --fail --head --connect-timeout 5 --max-time 12
           --aws-sigv4 aws:amz:us-east-1:s3 --user hadoop:ozone-smoke http://127.0.0.1:9878/warehouse
       spark:
-        - docker compose exec -T spark /opt/spark/bin/spark-submit --version
+        - docker compose exec -T --interactive=false spark /opt/spark/bin/spark-submit --version
       catalog:
-        - docker compose exec -T server wget -q --spider http://localhost:8586/healthcheck
+        - docker compose exec -T --interactive=false server wget -q --spider http://localhost:8586/healthcheck
     api_urls:
       ranger: http://127.0.0.1:6080/login.jsp
       trino: https://127.0.0.1:8443/v1/info
