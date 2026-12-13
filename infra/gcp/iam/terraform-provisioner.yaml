@@ -4,6 +4,7 @@ stage: GA
 includedPermissions:
   - compute.addresses.create
   - compute.addresses.createInternal
+  - compute.addresses.deleteInternal
   - compute.addresses.get
   - compute.addresses.setLabels
   - compute.addresses.useInternal
@@ -14,6 +15,7 @@ includedPermissions:
   - compute.disks.setLabels
   - compute.disks.use
   - compute.firewalls.create
+  - compute.firewalls.delete
   - compute.firewalls.get
   - compute.firewalls.update
   - compute.globalOperations.get
