@@ -27,6 +27,11 @@ variable "deploy_subject" {
   default     = "repo:issacamara@7272287/data-platform@1484148152:environment:demo"
   description = "Immutable subject of the data-platform demo environment, bound on dp-github-deploy"
 }
+variable "product_subjects" {
+  type        = list(string)
+  default     = []
+  description = "Immutable subjects of data product repos, e.g. repo:issacamara@7272287/<repo>@<repo id>:environment:demo"
+}
 
 provider "google" {
   project = var.project
@@ -60,6 +65,13 @@ resource "google_service_account_iam_member" "deploy_github" {
   service_account_id = google_service_account.deploy.name
   role               = "roles/iam.workloadIdentityUser"
   member             = "principal://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/subject/${var.deploy_subject}"
+}
+# Data product repos act as the deploy account. The provider condition still limits them to main.
+resource "google_service_account_iam_member" "deploy_products" {
+  for_each           = toset(var.product_subjects)
+  service_account_id = google_service_account.deploy.name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principal://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/subject/${each.value}"
 }
 locals {
   demo_vms = ["airflow", "catalog", "hive", "nifi", "ozone", "postgres", "ranger", "spark", "trino"]
@@ -174,15 +186,17 @@ locals {
     SSH_PRIVATE_KEY         = ["provision", "bootstrap", "destroyer"]
     TF_PLAN_PASSPHRASE      = ["provision"]
     DEMO_DATABASE_PASSWORDS = ["bootstrap"]
-    DEMO_ACCESS_PASSWORDS   = ["bootstrap"]
-    DEMO_NIFI_SECRETS       = ["bootstrap"]
+    DEMO_ACCESS_PASSWORDS   = ["bootstrap", "deploy"]
+    DEMO_NIFI_SECRETS       = ["bootstrap", "deploy"]
     DEMO_CATALOG_SECRETS    = ["bootstrap"]
-    DEMO_OZONE_SECRETS      = ["bootstrap"]
+    DEMO_OZONE_SECRETS      = ["bootstrap", "deploy"]
+    DEMO_PRODUCT_SECRETS    = ["bootstrap", "deploy"]
   }
   secret_accounts = {
     provision = google_service_account.provision.email
     bootstrap = google_service_account.bootstrap.email
     destroyer = google_service_account.destroyer.email
+    deploy    = google_service_account.deploy.email
   }
   # Keys are static names so for_each works before the accounts exist.
   secret_grants = merge([
