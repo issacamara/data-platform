@@ -177,6 +177,7 @@ locals {
     DEMO_ACCESS_PASSWORDS   = ["bootstrap"]
     DEMO_NIFI_SECRETS       = ["bootstrap"]
     DEMO_CATALOG_SECRETS    = ["bootstrap"]
+    DEMO_OZONE_SECRETS      = ["bootstrap"]
   }
   secret_accounts = {
     provision = google_service_account.provision.email
