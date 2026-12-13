@@ -68,7 +68,7 @@ Edit `infra/gcp/bootstrap/main.tf`.
    DEMO_OZONE_SECRETS    = ["bootstrap", "deploy"]
    DEMO_PRODUCT_SECRETS  = ["bootstrap", "deploy"]
    ```
-3. Let product repos impersonate the deploy account. The current binding admits only the platform repo's `demo` environment (`var.deploy_subject`). Add:
+3. (Superseded: implemented as one owner-wide `principalSet` binding, `deploy_owner_repos`; the per-subject variant below is not used.) Let product repos impersonate the deploy account. The current binding admits only the platform repo's `demo` environment (`var.deploy_subject`). Add:
    ```hcl
    variable "product_subjects" {
      type        = list(string)
@@ -137,7 +137,7 @@ End-to-end check once plan 2 is done: the product repo's workflow authenticates 
 In `DEPLOYMENT.md`:
 - In "Secrets live in Secret Manager", add `DEMO_PRODUCT_SECRETS` to the list and say `DEMO_OZONE_SECRETS` now has a value.
 - Add a "Data product access" table: the six rows from the matrix above.
-- Add: product repos are bound through `product_subjects`; only `main` can authenticate.
+- Add: every repo of the owner is bound through `deploy_owner_repos` (PoC); only `main` can authenticate.
 - The heading "Data product quality jobs" appears twice; fix it while there.
 
 ### 6. Rotation
@@ -150,7 +150,7 @@ Add to the runbook: rotate by adding a new version (`latest` is read at job star
 - [ ] `DEMO_OZONE_SECRETS` and `DEMO_PRODUCT_SECRETS` each have one version with the expected keys.
 - [ ] `dp-github-deploy` is `secretAccessor` on `DEMO_ACCESS_PASSWORDS`, `DEMO_NIFI_SECRETS`, `DEMO_OZONE_SECRETS`, `DEMO_PRODUCT_SECRETS` and nothing else new.
 - [ ] `DEPLOYMENT.md` documents the new secret and the binding.
-- [ ] The first product subject is added to `product_subjects` after plan 2 creates its repo.
+- [x] Superseded: no per-product subject. One owner-wide `deploy_owner_repos` binding replaces `product_subjects` (PoC decision).
 
 ## Risks and open points
 

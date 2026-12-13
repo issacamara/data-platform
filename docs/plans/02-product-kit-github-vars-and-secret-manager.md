@@ -99,7 +99,7 @@ id=$(gh api "repos/$repo" --jq .id)
 echo "repo:{{ github_owner }}@$(gh api users/{{ github_owner }} --jq .id)/{{ github_repo }}@${id}:environment:demo"
 ```
 
-Add the printed line to `product_subjects` in `data-platform/infra/gcp/bootstrap` and apply. Until then GCP auth in the product workflow fails with a permission error on impersonation. That is expected.
+No platform step: `deploy_owner_repos` already admits every repo of the owner on `main`.
 
 **A5. Protect the environment.** Require a reviewer on environment `demo` (the platform does the same). The WIF provider already restricts to `refs/heads/main`, so the product workflow can authenticate only from `main`.
 
@@ -241,7 +241,7 @@ Update `tests/unit/test_iam.py` to assert `secret_accessor` equals the set of di
 1. `copier copy . /tmp/probe --defaults --data domain=telecom --data product=install` (scratch dir), then in the probe: `make lint validate unit`. All green, no GCP needed.
 2. `grep -rnE "gitlab|atlas|rangerR0cks|Kit-passw0rd" /tmp/probe` returns nothing outside the allowed test fixture dummies.
 3. Unit tests for the new code (small, with assert): `secrets.get` with `source` mapping using a stub client; missing key raises a `KeyError` that does not contain the value; `DP_SECRET_*` override wins; `check_secrets_exist --offline` rejects a manifest entry without `source` and not all-caps.
-4. Create the repo from the probe, run `make gh-vars`, add its subject to `product_subjects` in the platform repo (plan 1), then run the workflow from `main`. Expected: the auth step passes, `check_secrets_exist.py` passes, `publish_ranger` and `publish_openmetadata` return 2xx through the IAP tunnel.
+4. Create the repo from the probe, run `make gh-vars`, then run the workflow from `main`. Expected: the auth step passes, `check_secrets_exist.py` passes, `publish_ranger` and `publish_openmetadata` return 2xx through the IAP tunnel.
 5. Confirm in the workflow log that no secret value appears (masking works), including on failure.
 
 ## Done when

@@ -61,7 +61,7 @@ Apply `infra/gcp/bootstrap` with owner credentials before the next workflow run,
 
 ### Data product access
 
-Data product repos run as `dp-github-deploy`. It can read only the four secrets below. Add each repo's immutable subject to `product_subjects` in `infra/gcp/bootstrap` (repo id from `gh api repos/issacamara/<repo> --jq .id`) and apply. Only `main` can authenticate, not pull requests.
+Data product repos run as `dp-github-deploy`. It can read only the four secrets below. Every repo of the GitHub owner can impersonate it (`deploy_owner_repos` in `infra/gcp/bootstrap`), so new products need no per-repo step. Only `main` can authenticate, not pull requests. PoC only: that includes any repo of the owner, and the account can also manage the demo VMs.
 
 | Product ref | Needs | Secret | Key |
 |---|---|---|---|
