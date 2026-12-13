@@ -95,6 +95,24 @@ resource "google_project_iam_member" "deploy_iap" {
   member   = "serviceAccount:${google_service_account.deploy.email}"
 }
 
+# Docker registry for data product images; the release workflow pushes here as dp-github-deploy.
+resource "google_project_service" "artifactregistry" {
+  service            = "artifactregistry.googleapis.com"
+  disable_on_destroy = false
+}
+resource "google_artifact_registry_repository" "data_products" {
+  repository_id = "data-products"
+  location      = "europe-west1"
+  format        = "DOCKER"
+  depends_on    = [google_project_service.artifactregistry]
+}
+resource "google_artifact_registry_repository_iam_member" "deploy_writer" {
+  repository = google_artifact_registry_repository.data_products.name
+  location   = google_artifact_registry_repository.data_products.location
+  role       = "roles/artifactregistry.writer"
+  member     = "serviceAccount:${google_service_account.deploy.email}"
+}
+
 resource "google_project_iam_custom_role" "destroyer" {
   role_id     = "demoTerraformDestroyer"
   title       = "Demo Terraform Destroyer"
