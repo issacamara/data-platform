@@ -70,10 +70,6 @@ import {
 }
 
 import {
-  to = google_service_account_iam_member.github
-  id = "projects/${var.project}/serviceAccounts/${local.sa.destroy} roles/iam.workloadIdentityUser ${var.workload_identity_member}"
-}
-import {
   to = google_service_account_iam_member.deploy_github
   id = "projects/${var.project}/serviceAccounts/${local.sa.deploy} roles/iam.workloadIdentityUser ${local.subj}"
 }

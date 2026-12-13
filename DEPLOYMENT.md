@@ -40,9 +40,22 @@ The GitHub lifecycle service account can access the state bucket and inspect, st
 | `TF_VAR_project`, `TF_VAR_region`, `TF_VAR_zone` | Existing project, `europe-west1`, `europe-west1-b` |
 | `TF_VAR_image` | Exact Ubuntu 24.04 Compute Engine image self-link |
 | `TF_STATE_BUCKET` | GitHub environment variable containing the state bucket name |
-| `SSH_PRIVATE_KEY` | Deployment key kept as a GitHub environment secret |
+| `SSH_PRIVATE_KEY` | Deployment key kept in GCP Secret Manager |
 | `GOOGLE_APPLICATION_CREDENTIALS` | Runner path supplied by the existing GCP authentication step |
 | Service secrets | PostgreSQL application passwords, NiFi sensitive-properties key, Trino TLS and password files, Ranger credentials, Airflow signing keys |
+
+### Secrets live in Secret Manager
+
+`SSH_PRIVATE_KEY`, `TF_PLAN_PASSPHRASE`, `DEMO_DATABASE_PASSWORDS`, `DEMO_ACCESS_PASSWORDS`, `DEMO_NIFI_SECRETS` and `DEMO_CATALOG_SECRETS` are Secret Manager secrets in the demo project, not GitHub secrets. [`infra/gcp/bootstrap`](infra/gcp/bootstrap/main.tf) creates the empty secrets and grants `roles/secretmanager.secretAccessor` per service account. Workflows read them with [`deploy/fetch-secrets.sh`](deploy/fetch-secrets.sh) after the GCP login. GitHub keeps only the non-secret variables.
+
+Enable the API and add each value once. Terraform never writes values, so they stay out of state:
+
+```bash
+gcloud services enable secretmanager.googleapis.com --project "$PROJECT"
+printf '%s' "$VALUE" | gcloud secrets versions add DEMO_NIFI_SECRETS --data-file=- --project "$PROJECT"
+```
+
+Apply `infra/gcp/bootstrap` with owner credentials before the next workflow run, then delete the matching GitHub secrets.
 
 Run after checkout, tool installation and authentication. Use an isolated runner for each job. Write its SSH key outside the checkout.
 
@@ -203,7 +216,7 @@ output "jump_ip" {
 }
 ```
 
-Once the Terraform configuration and provider lockfile are on `main`, dispatch the GitHub Actions workflow to create the plan. The `demo` environment requires reviewer approval for both runs. Open the plan run summary and verify the resource changes before dispatching the apply with that run's ID. The workflow encrypts the saved plan with the `TF_PLAN_PASSPHRASE` environment secret and retains it for one day.
+Once the Terraform configuration and provider lockfile are on `main`, dispatch the GitHub Actions workflow to create the plan. The `demo` environment requires reviewer approval for both runs. Open the plan run summary and verify the resource changes before dispatching the apply with that run's ID. The workflow encrypts the saved plan with the `TF_PLAN_PASSPHRASE` Secret Manager secret and retains it for one day.
 
 ```bash
 gh workflow run terraform-demo.yml --ref main
@@ -215,7 +228,7 @@ gh workflow run terraform-demo.yml --ref main -f plan_run_id=PLAN_RUN_ID
 
 After step 3 has provisioned the VMs and the bootstrap workflow is on `main`, dispatch [`bootstrap-demo.yml`](.github/workflows/bootstrap-demo.yml). The `demo` environment requires owner approval.
 
-Configure `GCP_BOOTSTRAP_SERVICE_ACCOUNT` in the `demo` environment with the existing workload identity provider, read access to the Terraform state bucket, and the separately authorized Compute permissions in [`bootstrap-firewall.yaml`](infra/gcp/iam/bootstrap-firewall.yaml). The workflow also uses the existing `GCP_PROJECT`, `GCP_ZONE`, `TF_STATE_BUCKET`, and `SSH_PRIVATE_KEY` configuration.
+Configure `GCP_BOOTSTRAP_SERVICE_ACCOUNT` in the `demo` environment with the existing workload identity provider, read access to the Terraform state bucket, and the separately authorized Compute permissions in [`bootstrap-firewall.yaml`](infra/gcp/iam/bootstrap-firewall.yaml). The workflow also uses the existing `GCP_PROJECT`, `GCP_ZONE`, `TF_STATE_BUCKET`, and `SSH_PRIVATE_KEY` Secret Manager secret.
 
 ```bash
 gh workflow run bootstrap-demo.yml --ref main
@@ -234,7 +247,7 @@ Once the bootstrap workflow is on `main`, install and verify PostgreSQL through 
 gh workflow run bootstrap-demo.yml --ref main -f install_core=true
 ```
 
-The `demo` environment uses a `DEMO_DATABASE_PASSWORDS` JSON secret with `admin`, `metastore`, `ranger` and `airflow` keys. Keep the secret stable for the lifetime of its data volumes. The [installation playbook](deploy/ansible/install-core.yml) pins the image and verifies each application database login.
+The `DEMO_DATABASE_PASSWORDS` Secret Manager secret holds JSON with `admin`, `metastore`, `ranger` and `airflow` keys. Keep the secret stable for the lifetime of its data volumes. The [installation playbook](deploy/ansible/install-core.yml) pins the image and verifies each application database login.
 
 Prepare each role's `compose.yaml` and related files under `deploy/compose/<role>/`. Copy the role's files to the corresponding host's `/opt/platform` directory and deploy secrets separately as protected files using Ansible Vault or GitHub environment secrets.
 
@@ -308,7 +321,7 @@ After Hive and Spark pass their checks, dispatch the access-control install thro
 gh workflow run bootstrap-demo.yml --ref main -f install_access=true
 ```
 
-The [access playbook](deploy/ansible/install-access.yml) builds Ranger Admin 2.6.0 from the checksum-verified Apache distribution and deploys digest-pinned Trino 484. Ranger uses the existing PostgreSQL `ranger` database. The `demo` environment uses `DEMO_ACCESS_PASSWORDS` with `ranger_admin`, `ranger_tagsync`, `ranger_usersync`, `ranger_keyadmin`, `analyst` and `trino_shared_secret` keys.
+The [access playbook](deploy/ansible/install-access.yml) builds Ranger Admin 2.6.0 from the checksum-verified Apache distribution and deploys digest-pinned Trino 484. Ranger uses the existing PostgreSQL `ranger` database. The `DEMO_ACCESS_PASSWORDS` secret holds with `ranger_admin`, `ranger_tagsync`, `ranger_usersync`, `ranger_keyadmin`, `analyst` and `trino_shared_secret` keys.
 
 Ranger registers `lakehouse-trino` and lets the analyst execute queries and select from `lakehouse.install.allowed`. A separate policy explicitly denies selection from `lakehouse.install.restricted`. Trino publishes HTTPS on port 8443 and uses the Hive catalog and Ozone warehouse. The smoke test expects marker `42` through authenticated Trino SQL and an explicit access denial on the restricted table.
 
@@ -320,13 +333,13 @@ Dispatch the NiFi install through the `demo` approval gate.
 gh workflow run bootstrap-demo.yml --ref main -f install_nifi=true
 ```
 
-The `demo` environment needs a `DEMO_NIFI_SECRETS` JSON secret with `admin_password` and `sensitive_props_key` keys, each 12 or more characters from `A-Za-z0-9_-`. Keep the sensitive-properties key stable for the lifetime of the NiFi volumes.
+The `DEMO_NIFI_SECRETS` Secret Manager secret holds JSON with `admin_password` and `sensitive_props_key` keys, each 12 or more characters from `A-Za-z0-9_-`. Keep the sensitive-properties key stable for the lifetime of the NiFi volumes.
 
 The [NiFi playbook](deploy/ansible/install-nifi.yml) pins NiFi 2.13.0 and deploys the [NiFi Compose role](deploy/compose/nifi/compose.yaml), with the UI bound to loopback. It waits for the single-user login, then [`smoke-flow.py`](deploy/compose/nifi/smoke-flow.py) uses the REST API to build a `GenerateFlowFile → PutFile` flow and run it once. The playbook searches NiFi's output directory and requires the run's unique marker. To use the UI, forward it with `ssh -N -L 8443:localhost:8443` through the Airflow jump host.
 
 ## Demo logins
 
-Every app uses the same demo password. The playbooks set it directly and override the matching GitHub secrets, so the secrets only need to exist.
+Every app uses the same demo password. The playbooks set it directly and override the matching secrets, so the secrets only need to exist.
 
 | App | Username | Password |
 |---|---|---|
@@ -337,7 +350,7 @@ Every app uses the same demo password. The playbooks set it directly and overrid
 
 Hive and Ozone have no web login.
 
-The `demo` environment secrets hold the same password (set 2026-12-06), so these also work:
+The Secret Manager secrets hold the same password (set 2026-12-06), so these also work:
 
 | Credential | Value | Secret and key |
 |---|---|---|
@@ -373,7 +386,7 @@ In Cloud Shell, run `bash deploy/cloudshell/tunnels.sh`. Use Web Preview port **
 The installer migrates a dedicated PostgreSQL database, starts OpenMetadata against private OpenSearch, and runs a one-shot Trino metadata scan with the existing Ranger analyst login. It checks search for `demo-trino.lakehouse.install.allowed`. Redeploy to refresh metadata. Start checks the persisted index before releasing Airflow.
 ### Data product quality jobs
 
-Set the `DEMO_CATALOG_SECRETS` JSON secret in the GitHub `demo` environment with `OPENMETADATA_USER` and `OPENMETADATA_PASSWORD`. Use the active OpenMetadata login. For the existing OpenMetadata demo admin, use `catalog-admin@open-metadata.org` and the password in `/srv/platform/catalog-keys/admin-password` on `dp-catalog`. New catalog installs use the secret to seed the admin password. Spark stores these credentials in its root-only `/opt/platform/.env`.
+Set the `DEMO_CATALOG_SECRETS` JSON Secret Manager secret with `OPENMETADATA_USER` and `OPENMETADATA_PASSWORD`. Use the active OpenMetadata login. For the existing OpenMetadata demo admin, use `catalog-admin@open-metadata.org` and the password in `/srv/platform/catalog-keys/admin-password` on `dp-catalog`. New catalog installs use the secret to seed the admin password. Spark stores these credentials in its root-only `/opt/platform/.env`.
 
 If `dp-catalog-internal` was created by hand, import it once into the initialized demo Terraform state before applying any plan that adds the rule. Use the same project, state bucket, and input variables as the demo Terraform workflow.
 
@@ -388,7 +401,7 @@ Trigger a product DAG. Check that `dq.bronze`, `dq.silver`, and `dq.gold` pass. 
 
 ### Data product quality jobs
 
-Set the `DEMO_CATALOG_SECRETS` JSON secret in the GitHub `demo` environment with `CATALOG_USER`, `CATALOG_PASSWORD`, `OPENMETADATA_USER`, and `OPENMETADATA_PASSWORD`. Use the active Atlas and OpenMetadata logins. For the existing OpenMetadata demo admin, use `catalog-admin@open-metadata.org` and the password in `/srv/platform/catalog-keys/admin-password` on `dp-catalog`. New catalog installs use the secret to seed the admin password. Spark stores these credentials in its root-only `/opt/platform/.env`.
+Set the `DEMO_CATALOG_SECRETS` JSON Secret Manager secret with `CATALOG_USER`, `CATALOG_PASSWORD`, `OPENMETADATA_USER`, and `OPENMETADATA_PASSWORD`. Use the active Atlas and OpenMetadata logins. For the existing OpenMetadata demo admin, use `catalog-admin@open-metadata.org` and the password in `/srv/platform/catalog-keys/admin-password` on `dp-catalog`. New catalog installs use the secret to seed the admin password. Spark stores these credentials in its root-only `/opt/platform/.env`.
 
 If `dp-catalog-internal` was created by hand, import it once into the initialized demo Terraform state before applying any plan that adds the rule. Use the same project, state bucket, and input variables as the demo Terraform workflow.
 

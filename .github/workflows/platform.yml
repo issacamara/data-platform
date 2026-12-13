@@ -70,6 +70,24 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_DESTROY_SERVICE_ACCOUNT }}
           export_environment_variables: false
+      - name: Read secrets from Secret Manager
+        if: inputs.action != 'destroy'
+        env:
+          CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: ${{ steps.bootstrap.outputs.credentials_file_path }}
+          GCP_PROJECT: ${{ vars.GCP_PROJECT }}
+          ACTION: ${{ inputs.action }}
+        run: |
+          names=(SSH_PRIVATE_KEY)
+          if [[ $ACTION == deploy ]]; then
+            names+=(DEMO_DATABASE_PASSWORDS DEMO_ACCESS_PASSWORDS DEMO_NIFI_SECRETS DEMO_CATALOG_SECRETS)
+          fi
+          bash deploy/fetch-secrets.sh "$GCP_PROJECT" "${names[@]}"
+      - name: Read destroy secrets from Secret Manager
+        if: inputs.action == 'destroy' && vars.GCP_DESTROY_SERVICE_ACCOUNT != ''
+        env:
+          CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: ${{ steps.destroy.outputs.credentials_file_path }}
+          GCP_PROJECT: ${{ vars.GCP_PROJECT }}
+        run: bash deploy/fetch-secrets.sh "$GCP_PROJECT" SSH_PRIVATE_KEY
       - name: Run lifecycle operation
         env:
           ACTION: ${{ inputs.action }}
@@ -78,13 +96,8 @@ jobs:
           TF_VAR_region: ${{ vars.GCP_REGION }}
           TF_VAR_zone: ${{ vars.GCP_ZONE }}
           TF_VAR_image: ${{ vars.GCE_IMAGE }}
-          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
           PROVISION_CREDENTIALS: ${{ steps.provision.outputs.credentials_file_path }}
           LIFECYCLE_CREDENTIALS: ${{ steps.lifecycle.outputs.credentials_file_path }}
           BOOTSTRAP_CREDENTIALS: ${{ steps.bootstrap.outputs.credentials_file_path }}
           DESTROY_CREDENTIALS: ${{ steps.destroy.outputs.credentials_file_path }}
-          DEMO_DATABASE_PASSWORDS: ${{ inputs.action == 'deploy' && secrets.DEMO_DATABASE_PASSWORDS || '' }}
-          DEMO_ACCESS_PASSWORDS: ${{ inputs.action == 'deploy' && secrets.DEMO_ACCESS_PASSWORDS || '' }}
-          DEMO_NIFI_SECRETS: ${{ inputs.action == 'deploy' && secrets.DEMO_NIFI_SECRETS || '' }}
-          DEMO_CATALOG_SECRETS: ${{ inputs.action == 'deploy' && secrets.DEMO_CATALOG_SECRETS || '' }}
         run: bash deploy/lifecycle.sh "$ACTION"
