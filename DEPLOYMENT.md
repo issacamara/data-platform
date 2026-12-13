@@ -46,7 +46,7 @@ The GitHub lifecycle service account can access the state bucket and inspect, st
 
 ### Secrets live in Secret Manager
 
-`SSH_PRIVATE_KEY`, `TF_PLAN_PASSPHRASE`, `DEMO_DATABASE_PASSWORDS`, `DEMO_ACCESS_PASSWORDS`, `DEMO_NIFI_SECRETS` and `DEMO_CATALOG_SECRETS` are Secret Manager secrets in the demo project, not GitHub secrets. [`infra/gcp/bootstrap`](infra/gcp/bootstrap/main.tf) creates the empty secrets and grants `roles/secretmanager.secretAccessor` per service account. Workflows read them with [`deploy/fetch-secrets.sh`](deploy/fetch-secrets.sh) after the GCP login. GitHub keeps only the non-secret variables.
+`SSH_PRIVATE_KEY`, `TF_PLAN_PASSPHRASE`, `DEMO_DATABASE_PASSWORDS`, `DEMO_ACCESS_PASSWORDS`, `DEMO_NIFI_SECRETS`, `DEMO_CATALOG_SECRETS`, `DEMO_OZONE_SECRETS` and `DEMO_PRODUCT_SECRETS` are Secret Manager secrets in the demo project, not GitHub secrets. [`infra/gcp/bootstrap`](infra/gcp/bootstrap/main.tf) creates the empty secrets and grants `roles/secretmanager.secretAccessor` per service account. Workflows read them with [`deploy/fetch-secrets.sh`](deploy/fetch-secrets.sh) after the GCP login. GitHub keeps only the non-secret variables.
 
 Enable the API and add each value once. Terraform never writes values, so they stay out of state:
 
@@ -56,6 +56,25 @@ printf '%s' "$VALUE" | gcloud secrets versions add DEMO_NIFI_SECRETS --data-file
 ```
 
 Apply `infra/gcp/bootstrap` with owner credentials before the next workflow run, then delete the matching GitHub secrets.
+
+`DEMO_OZONE_SECRETS` holds `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (the `hadoop` / `ozone-smoke` pair the compose files use). `DEMO_PRODUCT_SECRETS` holds `openmetadata_jwt` (bot `dp-publisher-bot`) and `tls_ca_pem` (the CA of the Trino and NiFi certificates). Add each as one JSON version, piped from stdin.
+
+### Data product access
+
+Data product repos run as `dp-github-deploy`. It can read only the four secrets below. Add each repo's immutable subject to `product_subjects` in `infra/gcp/bootstrap` (repo id from `gh api repos/issacamara/<repo> --jq .id`) and apply. Only `main` can authenticate, not pull requests.
+
+| Product ref | Needs | Secret | Key |
+|---|---|---|---|
+| `trino-dq` | Trino `analyst` password | `DEMO_ACCESS_PASSWORDS` | `analyst` |
+| `ranger-publisher` | Ranger `admin` password | `DEMO_ACCESS_PASSWORDS` | `ranger_admin` |
+| `nifi-api` | NiFi `admin` password | `DEMO_NIFI_SECRETS` | `admin_password` |
+| `DEMO_OZONE_SECRETS` | Ozone S3 key pair | `DEMO_OZONE_SECRETS` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` |
+| `openmetadata-publisher` | OpenMetadata bot JWT | `DEMO_PRODUCT_SECRETS` | `openmetadata_jwt` |
+| `tls-truststore` | CA for Trino and NiFi certificates | `DEMO_PRODUCT_SECRETS` | `tls_ca_pem` |
+
+Grants are per secret, so a product can read every key in `DEMO_ACCESS_PASSWORDS`. Accepted for the demo.
+
+Rotate by adding a new version; jobs read `latest` at start. Rotation is manual. The shared demo password rotates together with the platform playbooks, since changing a secret does not change a running platform. Rotate the JWT by regenerating the bot token and adding a new version.
 
 Run after checkout, tool installation and authentication. Use an isolated runner for each job. Write its SSH key outside the checkout.
 
@@ -399,7 +418,7 @@ With the catalog running, use `bootstrap-demo.yml` on `main` with `install_analy
 
 Trigger a product DAG. Check that `dq.bronze`, `dq.silver`, and `dq.gold` pass. Check the gold task log for `dq scores not pushed`, and the OpenMetadata gold table for a `Data quality:` line. Verify `dp_customer_profile`, `dp_network_usage`, `dp_billing_invoices`, and `dp_churn_risk` stay unpaused.
 
-### Data product quality jobs
+### Data product quality jobs with Atlas
 
 Set the `DEMO_CATALOG_SECRETS` JSON Secret Manager secret with `CATALOG_USER`, `CATALOG_PASSWORD`, `OPENMETADATA_USER`, and `OPENMETADATA_PASSWORD`. Use the active Atlas and OpenMetadata logins. For the existing OpenMetadata demo admin, use `catalog-admin@open-metadata.org` and the password in `/srv/platform/catalog-keys/admin-password` on `dp-catalog`. New catalog installs use the secret to seed the admin password. Spark stores these credentials in its root-only `/opt/platform/.env`.
 
