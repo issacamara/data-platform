@@ -57,7 +57,7 @@ printf '%s' "$VALUE" | gcloud secrets versions add DEMO_NIFI_SECRETS --data-file
 
 Apply `infra/gcp/bootstrap` with owner credentials before the next workflow run, then delete the matching GitHub secrets.
 
-`DEMO_OZONE_SECRETS` holds `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (the `hadoop` / `ozone-smoke` pair the compose files use). `DEMO_PRODUCT_SECRETS` holds `openmetadata_jwt` (bot `dp-publisher-bot`) and `tls_ca_pem` (the CA of the Trino and NiFi certificates). Add each as one JSON version, piped from stdin.
+`DEMO_OZONE_SECRETS` holds `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (the `hadoop` / `ozone-smoke` pair the compose files use). `DEMO_PRODUCT_SECRETS` holds `openmetadata_jwt` (bot `dp-publisher-bot`). Add each as one JSON version, piped from stdin.
 
 ### Data product access
 
@@ -70,9 +70,10 @@ Data product repos run as `dp-github-deploy`. It can read only the four secrets 
 | `nifi-api` | NiFi `admin` password | `DEMO_NIFI_SECRETS` | `admin_password` |
 | `DEMO_OZONE_SECRETS` | Ozone S3 key pair | `DEMO_OZONE_SECRETS` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` |
 | `openmetadata-publisher` | OpenMetadata bot JWT | `DEMO_PRODUCT_SECRETS` | `openmetadata_jwt` |
-| `tls-truststore` | CA for Trino and NiFi certificates | `DEMO_PRODUCT_SECRETS` | `tls_ca_pem` |
 
 Grants are per secret, so a product can read every key in `DEMO_ACCESS_PASSWORDS`. Accepted for the demo.
+
+Trino and NiFi use self-signed certificates with no shared CA, so there is no truststore secret. Products skip TLS verification for the demo. Add a demo CA to the playbooks before using this beyond a demo.
 
 Rotate by adding a new version; jobs read `latest` at start. Rotation is manual. The shared demo password rotates together with the platform playbooks, since changing a secret does not change a running platform. Rotate the JWT by regenerating the bot token and adding a new version.
 
