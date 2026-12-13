@@ -401,7 +401,13 @@ The [ODCS workflow](.github/workflows/odcs-validate.yml) runs on pull requests t
 
 Apply the updated [bootstrap IAM module](infra/gcp/bootstrap/) with its existing state before the first platform deploy. The VM lifecycle condition now includes `dp-catalog`. Run **Demo platform → deploy** once to upgrade an existing stack. This adds one private `e2-standard-4` VM and an 80 GiB persistent disk. Budget for compute while running and disk while stopped.
 
-In Cloud Shell, run `bash deploy/cloudshell/tunnels.sh`. Use Web Preview port **8090** to browse or download keys under `warehouse`. The signed S3 endpoint remains on 9878. Use port **8585** for OpenMetadata. Sign in as `catalog-admin@open-metadata.org`. An operator with sudo access on `dp-catalog` can read the generated password from `/srv/platform/catalog-keys/admin-password`. Back up this directory alongside PostgreSQL. It holds the DB login, JWT signing keys, and Fernet encryption key.
+In Cloud Shell, run `bash deploy/cloudshell/tunnels.sh`. Use Web Preview port **8090** to browse or download keys under `warehouse`. The signed S3 endpoint remains on 9878. Open OpenMetadata through a local tunnel, not Web Preview. The Web Preview's cookie forwarding to port 8090 is blocked by CORS and makes sign-in fail with a 302 and "An unexpected error occurred". Run this on your own machine, with `gcloud` authenticated to the demo project:
+
+```bash
+gcloud compute start-iap-tunnel dp-catalog 8585 --local-host-port=localhost:8585 --zone=europe-west1-b --project=lakehouse-data-platform
+```
+
+Then open `http://localhost:8585`. Sign in as `catalog-admin@open-metadata.org`. An operator with sudo access on `dp-catalog` can read the generated password from `/srv/platform/catalog-keys/admin-password`. Back up this directory alongside PostgreSQL. It holds the DB login, JWT signing keys, and Fernet encryption key.
 
 The installer migrates a dedicated PostgreSQL database, starts OpenMetadata against private OpenSearch, and runs a one-shot Trino metadata scan with the existing Ranger analyst login. It checks search for `demo-trino.lakehouse.install.allowed`. Redeploy to refresh metadata. Start checks the persisted index before releasing Airflow.
 ### Data product quality jobs
