@@ -27,11 +27,6 @@ variable "deploy_subject" {
   default     = "repo:issacamara@7272287/data-platform@1484148152:environment:demo"
   description = "Immutable subject of the data-platform demo environment, bound on dp-github-deploy"
 }
-variable "product_subjects" {
-  type        = list(string)
-  default     = []
-  description = "Immutable subjects of data product repos, e.g. repo:issacamara@7272287/<repo>@<repo id>:environment:demo"
-}
 
 provider "google" {
   project = var.project
@@ -48,8 +43,9 @@ resource "google_iam_workload_identity_pool_provider" "github" {
   workload_identity_pool_provider_id = "github"
   attribute_condition                = "assertion.repository_owner_id=='${var.github_owner_id}' && assertion.ref=='refs/heads/main'"
   attribute_mapping = {
-    "google.subject"          = "assertion.sub"
-    "attribute.repository_id" = "assertion.repository_id"
+    "google.subject"                = "assertion.sub"
+    "attribute.repository_id"       = "assertion.repository_id"
+    "attribute.repository_owner_id" = "assertion.repository_owner_id"
   }
   oidc {
     issuer_uri = "https://token.actions.githubusercontent.com"
@@ -66,12 +62,12 @@ resource "google_service_account_iam_member" "deploy_github" {
   role               = "roles/iam.workloadIdentityUser"
   member             = "principal://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/subject/${var.deploy_subject}"
 }
-# Data product repos act as the deploy account. The provider condition still limits them to main.
-resource "google_service_account_iam_member" "deploy_products" {
-  for_each           = toset(var.product_subjects)
+# PoC: every repo of the owner (on main, per the provider condition) acts as the deploy account,
+# so new data products need no per-repo binding. shortcut: broad, narrow to a repo-name prefix before real use.
+resource "google_service_account_iam_member" "deploy_owner_repos" {
   service_account_id = google_service_account.deploy.name
   role               = "roles/iam.workloadIdentityUser"
-  member             = "principal://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/subject/${each.value}"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository_owner_id/${var.github_owner_id}"
 }
 locals {
   demo_vms = ["airflow", "catalog", "hive", "nifi", "ozone", "postgres", "ranger", "spark", "trino"]
