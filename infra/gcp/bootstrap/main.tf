@@ -197,7 +197,7 @@ resource "google_storage_bucket_iam_member" "state_others" {
 # never by Terraform, so they stay out of state. Needs secretmanager.googleapis.com enabled.
 locals {
   secret_readers = {
-    SSH_PRIVATE_KEY         = ["provision", "bootstrap", "destroyer"]
+    SSH_PRIVATE_KEY         = ["provision", "bootstrap", "destroyer", "deploy"]
     TF_PLAN_PASSPHRASE      = ["provision"]
     DEMO_DATABASE_PASSWORDS = ["bootstrap"]
     DEMO_ACCESS_PASSWORDS   = ["bootstrap", "deploy"]
