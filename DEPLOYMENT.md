@@ -386,6 +386,21 @@ With the catalog running, use `bootstrap-demo.yml` on `main` with `install_analy
 
 Trigger a product DAG. Check that `dq.bronze`, `dq.silver`, and `dq.gold` pass. Check the gold task log for `dq scores not pushed`, and the OpenMetadata gold table for a `Data quality:` line. Verify `dp_customer_profile`, `dp_network_usage`, `dp_billing_invoices`, and `dp_churn_risk` stay unpaused.
 
+### Data product quality jobs
+
+Set the `DEMO_CATALOG_SECRETS` JSON secret in the GitHub `demo` environment with `CATALOG_USER`, `CATALOG_PASSWORD`, `OPENMETADATA_USER`, and `OPENMETADATA_PASSWORD`. Use the active Atlas and OpenMetadata logins. For the existing OpenMetadata demo admin, use `catalog-admin@open-metadata.org` and the password in `/srv/platform/catalog-keys/admin-password` on `dp-catalog`. New catalog installs use the secret to seed the admin password. Spark stores these credentials in its root-only `/opt/platform/.env`.
+
+If `dp-catalog-internal` was created by hand, import it once into the initialized demo Terraform state before applying any plan that adds the rule. Use the same project, state bucket, and input variables as the demo Terraform workflow.
+
+```bash
+terraform -chdir=infra/gcp import google_compute_firewall.catalog_internal \
+  "projects/${TF_VAR_project}/global/firewalls/dp-catalog-internal"
+```
+
+With the catalogs running, use `bootstrap-demo.yml` on `main` with `install_analytics=true` and `install_airflow=true` to refresh the Spark runner and SSH wrapper. From the Spark container, check TCP connections to `dp-atlas.<suffix>:21000` and `dp-catalog.<suffix>:8585`, where `<suffix>` is `<zone>.c.<project>.internal`.
+
+Trigger a product DAG. Check that `dq.bronze`, `dq.silver`, and `dq.gold` pass. Check the gold task log for `dq scores not pushed`, the Atlas gold table for `dq_*` attributes, and the OpenMetadata gold table for a `Data quality:` line. Verify `dp_customer_profile`, `dp_network_usage`, `dp_billing_invoices`, and `dp_churn_risk` stay unpaused.
+
 ## 6. Deploy, stop, start and destroy
 
 Dispatch [Demo platform](.github/workflows/platform.yml) from `main` once it is on the default branch. Each operation requires owner approval in the `demo` environment and shares the concurrency group used by provisioning and bootstrap.
