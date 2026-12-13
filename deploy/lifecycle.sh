@@ -12,7 +12,7 @@ umask 077
 work_dir=$(mktemp -d "${RUNNER_TEMP:?}/demo-lifecycle.XXXXXX")
 trap 'rm -rf -- "$work_dir"' EXIT
 
-roles=(postgres kafka ozone hive spark ranger trino nifi atlas catalog airflow)
+roles=(postgres ozone hive spark ranger trino nifi catalog airflow)
 compute_flags=(--project="$TF_VAR_project" --zone="$TF_VAR_zone" --quiet)
 
 with_credentials() {
@@ -40,6 +40,14 @@ provision() {
   tf apply -input=false "$work_dir/deploy.tfplan"
 }
 
+# Create or delete every VM and its disks. $1 is vms_present, $2 the snapshot set to restore from.
+apply_vms() {
+  init_terraform
+  tf validate
+  tf plan -input=false -var="vms_present=$1" -var="snapshot_stamp=$2" -out="$work_dir/vms.tfplan"
+  tf apply -input=false "$work_dir/vms.tfplan"
+}
+
 destroy() {
   init_terraform
   tf plan -destroy -input=false -out="$work_dir/destroy.tfplan"
@@ -53,6 +61,14 @@ destroy() {
   done < "$work_dir/runner-rules"
 
   tf apply -input=false "$work_dir/destroy.tfplan"
+
+  # Snapshots are not in Terraform state; destroy removes the disk data for good.
+  gcloud compute snapshots list --project="$TF_VAR_project" --quiet \
+    --filter='labels.dp_demo=true' --format='value(name)' > "$work_dir/snapshots"
+  while IFS= read -r snapshot; do
+    gcloud compute snapshots delete "$snapshot" --project="$TF_VAR_project" --quiet
+  done < "$work_dir/snapshots"
+
   tf state list > "$work_dir/remaining-state"
   if [[ -s "$work_dir/remaining-state" ]]; then
     printf 'Terraform state still contains resources after destroy\n' >&2
@@ -64,12 +80,86 @@ destroy() {
 read_vm_statuses() {
   local role status
   for role in "${roles[@]}"; do
-    status=$(gcloud compute instances describe "dp-$role" "${compute_flags[@]}" --format='get(status)')
-    case "$status" in
-      RUNNING|TERMINATED) printf '%s %s\n' "$role" "$status" ;;
-      *) printf 'dp-%s is %s. Retry when it is running or terminated.\n' "$role" "$status" >&2; return 1 ;;
-    esac
+    if status=$(gcloud compute instances describe "dp-$role" "${compute_flags[@]}" --format='get(status)' 2>"$work_dir/describe-error"); then
+      case "$status" in
+        RUNNING|TERMINATED) printf '%s %s\n' "$role" "$status" ;;
+        *) printf 'dp-%s is %s. Retry when it is running or terminated.\n' "$role" "$status" >&2; return 1 ;;
+      esac
+    elif grep -q 'was not found' "$work_dir/describe-error"; then
+      printf '%s ABSENT\n' "$role"
+    else
+      cat "$work_dir/describe-error" >&2
+      return 1
+    fi
   done
+}
+
+# One line per demo snapshot: name, status, set stamp.
+snapshot_table() {
+  gcloud compute snapshots list --project="$TF_VAR_project" --quiet \
+    --filter='labels.dp_demo=true' --format='value(name,status,labels.dp_set)'
+}
+
+# Stamps of snapshot sets that hold a READY boot and data snapshot for every role.
+complete_snapshot_stamps() {
+  local table
+  table=$(snapshot_table)
+  awk -v n="$expected" '$2 == "READY" {c[$3]++} END {for (s in c) if (c[s] == n) print s}' <<<"$table" | sort
+}
+
+snapshot_disks() {
+  local role kind disk pid pids=() failed=0
+  for role in "${roles[@]}"; do
+    for kind in boot data; do
+      disk=dp-$role
+      if [[ $kind == data ]]; then disk=dp-$role-data; fi
+      gcloud compute snapshots create "dp-$role-$kind-$stamp" --source-disk="$disk" \
+        --source-disk-zone="$TF_VAR_zone" --labels="dp_demo=true,dp_set=$stamp" \
+        --project="$TF_VAR_project" --quiet &
+      pids+=($!)
+    done
+  done
+  for pid in "${pids[@]}"; do
+    wait "$pid" || failed=1
+  done
+  return "$failed"
+}
+
+# Deleting the disks is only safe once every snapshot of the set reports READY.
+wait_for_snapshots() {
+  local attempt
+  for ((attempt=0; attempt<120; attempt++)); do
+    if complete_snapshot_stamps | grep -Fx "$stamp" >/dev/null; then return 0; fi
+    sleep 10
+  done
+  printf 'Snapshot set %s is not READY after 20 minutes.\n' "$stamp" >&2
+  return 1
+}
+
+# Keep the two newest complete sets and drop the rest, including partial ones.
+prune_snapshots() {
+  local keep table name old=()
+  keep=$(complete_snapshot_stamps | tail -n 2 | tr '\n' ' ')
+  table=$(snapshot_table)
+  while IFS= read -r name; do
+    old+=("$name")
+  done < <(awk -v keep="$keep" 'BEGIN {n = split(keep, k, " "); for (i = 1; i <= n; i++) kept[k[i]] = 1} !($3 in kept) {print $1}' <<<"$table")
+  if (( ${#old[@]} )); then
+    gcloud compute snapshots delete "${old[@]}" --project="$TF_VAR_project" --quiet
+  fi
+}
+
+# Recreate any missing VM and disk from the newest complete snapshot set.
+restore_vms() {
+  local restore_stamp
+  if ! grep -q ' ABSENT$' "$work_dir/vms"; then return 0; fi
+  restore_stamp=$(complete_snapshot_stamps | tail -n 1)
+  if [[ -z "$restore_stamp" ]]; then
+    printf 'No complete snapshot set to restore from. Run deploy.\n' >&2
+    return 1
+  fi
+  apply_vms true "$restore_stamp"
+  sed -i.bak 's/ ABSENT$/ RUNNING/' "$work_dir/vms"
 }
 
 if [[ "$action" == destroy ]]; then
@@ -77,22 +167,26 @@ if [[ "$action" == destroy ]]; then
   exit 0
 fi
 
-: "${LIFECYCLE_CREDENTIALS:?}" "${BOOTSTRAP_CREDENTIALS:?}"
+: "${LIFECYCLE_CREDENTIALS:?}" "${BOOTSTRAP_CREDENTIALS:?}" "${PROVISION_CREDENTIALS:?}"
 if [[ "$action" == deploy ]]; then
-  : "${KAFKA_CLUSTER_ID:?}" "${DEMO_DATABASE_PASSWORDS:?}" "${DEMO_ACCESS_PASSWORDS:?}"
-  : "${DEMO_NIFI_SECRETS:?}" "${DEMO_ATLAS_SECRETS:?}" "${DEMO_CATALOG_SECRETS:?}"
-  with_credentials "${PROVISION_CREDENTIALS:?}" provision
+  : "${DEMO_DATABASE_PASSWORDS:?}" "${DEMO_ACCESS_PASSWORDS:?}"
+  : "${DEMO_NIFI_SECRETS:?}" "${DEMO_CATALOG_SECRETS:?}"
+  with_credentials "$PROVISION_CREDENTIALS" provision
 fi
 
 # Stacks provisioned before the catalog release can still be stopped and resumed.
+# A stopped stack has no VMs, so its snapshots also say whether it had a catalog.
 if [[ "$action" != deploy ]]; then
   catalog=$(with_credentials "$LIFECYCLE_CREDENTIALS" gcloud compute instances list \
     --project="$TF_VAR_project" --filter="name=dp-catalog AND zone:($TF_VAR_zone)" --format='value(name)')
-  if [[ -z "$catalog" ]]; then
-    roles=(postgres kafka ozone hive spark ranger trino nifi atlas airflow)
+  snapshots=$(with_credentials "$PROVISION_CREDENTIALS" snapshot_table)
+  if [[ -z "$catalog" ]] && ! grep -q '^dp-catalog-boot-' <<<"$snapshots"; then
+    roles=(postgres ozone hive spark ranger trino nifi airflow)
   fi
 fi
-with_credentials "$LIFECYCLE_CREDENTIALS" read_vm_statuses > "$work_dir/vms"
+expected=$(( ${#roles[@]} * 2 ))
+# The provisioner identity can tell a deleted VM from an unreachable one.
+with_credentials "$PROVISION_CREDENTIALS" read_vm_statuses > "$work_dir/vms"
 
 boot_vms() {
   local role stopped=()
@@ -118,21 +212,42 @@ if [[ "$action" == stop ]]; then
       running+=("$role")
     fi
   done
-  if ! grep -q ' RUNNING$' "$work_dir/vms"; then
+  if ! grep -Eq ' (RUNNING|TERMINATED)$' "$work_dir/vms"; then
     exit 0
   fi
-  if [[ "$airflow_status" == TERMINATED ]]; then
-    with_credentials "$LIFECYCLE_CREDENTIALS" gcloud compute instances start dp-airflow "${compute_flags[@]}"
-    running=(airflow "${running[@]}")
+  if grep -q ' ABSENT$' "$work_dir/vms"; then
+    printf 'Some VMs are missing, so a snapshot set would be incomplete. Run start first.\n' >&2
+    exit 1
   fi
-  with_credentials "$BOOTSTRAP_CREDENTIALS" bash deploy/remote.sh stop "${running[@]}"
-  for role in "${running[@]}"; do
-    if [[ "$role" != airflow ]]; then
-      with_credentials "$LIFECYCLE_CREDENTIALS" gcloud compute instances stop "dp-$role" "${compute_flags[@]}"
+  if (( ${#running[@]} )); then
+    if [[ "$airflow_status" == TERMINATED ]]; then
+      with_credentials "$LIFECYCLE_CREDENTIALS" gcloud compute instances start dp-airflow "${compute_flags[@]}"
+      running=(airflow "${running[@]}")
     fi
-  done
-  with_credentials "$LIFECYCLE_CREDENTIALS" gcloud compute instances stop dp-airflow "${compute_flags[@]}"
+    with_credentials "$BOOTSTRAP_CREDENTIALS" bash deploy/remote.sh stop "${running[@]}"
+    for role in "${running[@]}"; do
+      if [[ "$role" != airflow ]]; then
+        with_credentials "$LIFECYCLE_CREDENTIALS" gcloud compute instances stop "dp-$role" "${compute_flags[@]}"
+      fi
+    done
+    with_credentials "$LIFECYCLE_CREDENTIALS" gcloud compute instances stop dp-airflow "${compute_flags[@]}"
+  fi
+
+  # Every VM is off. Snapshot the boot and data disks, wait for READY, then delete the VMs and disks.
+  snapshot_and_delete() {
+    stamp=$(date -u +%Y%m%dt%H%M%S)
+    if ! snapshot_disks; then
+      printf 'A snapshot failed. The VMs and disks were kept.\n' >&2
+      return 1
+    fi
+    wait_for_snapshots
+    apply_vms false ''
+    prune_snapshots || printf 'Old snapshots were not pruned.\n' >&2
+  }
+  with_credentials "$PROVISION_CREDENTIALS" snapshot_and_delete
 elif [[ "$action" == start ]]; then
+  with_credentials "$PROVISION_CREDENTIALS" restore_vms
+
   start_services() {
     boot_vms "$@"
     with_credentials "$BOOTSTRAP_CREDENTIALS" bash deploy/remote.sh start "$@"
@@ -140,8 +255,8 @@ elif [[ "$action" == start ]]; then
 
   boot_vms airflow
   with_credentials "$BOOTSTRAP_CREDENTIALS" bash deploy/remote.sh wait-for-ssh airflow
-  start_services postgres kafka
-  for role in "${roles[@]:2}"; do
+  start_services postgres
+  for role in "${roles[@]:1}"; do
     start_services "$role"
   done
 else
@@ -157,16 +272,13 @@ else
   }
 
   stage JUMP_ONLY '' airflow
-  stage INSTALL_CORE '' postgres kafka
+  stage INSTALL_CORE '' postgres
   stage INSTALL_OZONE '' ozone
   stage INSTALL_ANALYTICS '' hive
   stage INSTALL_ANALYTICS '' spark
   stage INSTALL_ACCESS '' ranger
   stage INSTALL_ACCESS '' trino
-  stage INSTALL_NIFI kafka nifi
-  # Provision topics on the healthy broker before booting the Atlas VM.
-  stage INSTALL_ATLAS '' kafka
-  stage INSTALL_ATLAS '' atlas
+  stage INSTALL_NIFI '' nifi
   if grep -q '^catalog ' "$work_dir/vms"; then stage INSTALL_CATALOG '' catalog; fi
   stage INSTALL_AIRFLOW spark airflow
 fi

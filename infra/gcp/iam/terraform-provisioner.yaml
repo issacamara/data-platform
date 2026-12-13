@@ -1,5 +1,5 @@
 title: Demo Terraform Provisioner
-description: Create and read the Compute Engine infrastructure in deployment runbook step 3.
+description: Create, snapshot and delete the Compute Engine VMs and disks for deploy, stop and start.
 stage: GA
 includedPermissions:
   - compute.addresses.create
@@ -8,6 +8,8 @@ includedPermissions:
   - compute.addresses.setLabels
   - compute.addresses.useInternal
   - compute.disks.create
+  - compute.disks.createSnapshot
+  - compute.disks.delete
   - compute.disks.get
   - compute.disks.setLabels
   - compute.disks.use
@@ -18,6 +20,7 @@ includedPermissions:
   - compute.instances.addAccessConfig
   - compute.instances.attachDisk
   - compute.instances.create
+  - compute.instances.delete
   - compute.instances.get
   - compute.instances.setLabels
   - compute.instances.setMetadata
@@ -31,6 +34,12 @@ includedPermissions:
   - compute.routers.create
   - compute.routers.get
   - compute.routers.update
+  - compute.snapshots.create
+  - compute.snapshots.delete
+  - compute.snapshots.get
+  - compute.snapshots.list
+  - compute.snapshots.setLabels
+  - compute.snapshots.useReadOnly
   - compute.subnetworks.create
   - compute.subnetworks.get
   - compute.subnetworks.use

@@ -1,33 +1,12 @@
 ---
-- name: Prepare a Kafka topic for the deployment restart check
-  hosts: kafka
-  gather_facts: false
-  become: true
-  tasks:
-    - name: Create the lifecycle topic with indefinite retention
-      when: lookup('ansible.builtin.env', 'LIFECYCLE_ACTION') == 'deploy'
-      ansible.builtin.command: >-
-        timeout --kill-after=5s 25s docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh
-        --bootstrap-server localhost:9092 --command-config /dev/stdin --create --if-not-exists
-        --topic lifecycle-smoke --partitions 1 --replication-factor 1 --config retention.ms=-1
-      args:
-        chdir: /opt/platform
-        stdin: |
-          request.timeout.ms=5000
-          default.api.timeout.ms=12000
-      register: lifecycle_topic
-      changed_when: "'Created topic' in lifecycle_topic.stdout"
-
-- name: Install NiFi and publish a flow to Kafka
+- name: Install NiFi and run a smoke flow
   hosts: nifi
   gather_facts: false
   become: true
   vars:
     nifi_image: apache/nifi@sha256:bc4f695c6ae29c51b68062a16463fb4f6c93ccac8609e774d5097af0be034672 # 2.13.0
     nifi_secrets: "{{ lookup('ansible.builtin.env', 'DEMO_NIFI_SECRETS') | from_json | combine({'admin_password': 'Admin1234567'}) }}" # fixed demo login
-    kafka_hostname: "dp-kafka.{{ lookup('ansible.builtin.env', 'TF_VAR_zone') }}.c.{{ lookup('ansible.builtin.env', 'TF_VAR_project') }}.internal"
     lifecycle_action: "{{ lookup('ansible.builtin.env', 'LIFECYCLE_ACTION') }}"
-    smoke_topic: "{{ 'lifecycle-smoke' if lifecycle_action == 'deploy' else 'install-smoke' }}"
     smoke_marker: "nifi-smoke-{{ lookup('ansible.builtin.env', 'GITHUB_RUN_ID') }}-{{ lookup('ansible.builtin.env', 'GITHUB_RUN_ATTEMPT') }}"
   tasks:
     - name: Validate NiFi secrets
@@ -108,9 +87,9 @@
         that: nifi_login.status | default(-1) == 201
         fail_msg: "NiFi login did not work (HTTP {{ nifi_login.status | default(-1) }}). {{ nifi_startup.stdout | default('') }}"
 
-    - name: Publish a GenerateFlowFile to PublishKafka flow
+    - name: Run a GenerateFlowFile to PutFile flow
       when: lifecycle_action != 'start'
-      ansible.builtin.command: python3 /opt/platform/smoke-flow.py {{ kafka_hostname }}:9092 {{ smoke_topic }} {{ smoke_marker }}
+      ansible.builtin.command: python3 /opt/platform/smoke-flow.py {{ smoke_marker }}
       args:
         stdin: "{{ nifi_secrets.admin_password }}"
       register: nifi_flow
@@ -124,43 +103,40 @@
         that: nifi_flow.rc | default(1) == 0
         fail_msg: "NiFi flow setup failed: {{ nifi_flow.stdout | default('') }} {{ nifi_flow.stderr | default('') }}"
 
-- name: Verify the NiFi record arrived in Kafka
-  hosts: kafka
+- name: Verify the NiFi flow wrote its record
+  hosts: nifi
   gather_facts: false
   become: true
   vars:
     lifecycle_action: "{{ lookup('ansible.builtin.env', 'LIFECYCLE_ACTION') }}"
-    smoke_topic: "{{ 'lifecycle-smoke' if lifecycle_action else 'install-smoke' }}"
     published_marker: "nifi-smoke-{{ lookup('ansible.builtin.env', 'GITHUB_RUN_ID') }}-{{ lookup('ansible.builtin.env', 'GITHUB_RUN_ATTEMPT') }}"
     smoke_marker: "{{ retained_marker.content | b64decode | trim if lifecycle_action == 'start' else published_marker }}"
   tasks:
-    - name: Read the Kafka marker recorded by the last deployment
+    - name: Read the marker recorded by the last deployment
       when: lifecycle_action == 'start'
       ansible.builtin.slurp:
-        src: /opt/platform/lifecycle-kafka-marker
+        src: /opt/platform/lifecycle-nifi-marker
       register: retained_marker
 
-    - name: Read the smoke topic until the NiFi marker appears
-      ansible.builtin.command: >-
-        timeout --kill-after=5s 40s docker compose exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh
-        --bootstrap-server localhost:9092 --topic {{ smoke_topic }} --from-beginning --timeout-ms 20000
-      args:
+    - name: Search the NiFi output directory until the marker appears
+      ansible.builtin.command:
+        argv: [docker, compose, exec, -T, nifi, grep, -rqF, --, "{{ smoke_marker }}", /opt/nifi/nifi-current/state/smoke-out]
         chdir: /opt/platform
-      register: kafka_records
-      until: smoke_marker in kafka_records.stdout_lines
-      retries: 4
+      register: nifi_record
+      until: nifi_record.rc == 0
+      retries: 6
       delay: 5
       failed_when: false
       changed_when: false
 
-    - name: Require the NiFi record in Kafka
+    - name: Require the NiFi record on disk
       ansible.builtin.assert:
-        that: smoke_marker in kafka_records.stdout_lines
-        fail_msg: "Marker {{ smoke_marker }} not found in {{ smoke_topic }} ({{ kafka_records.stdout_lines | length }} records read)."
+        that: nifi_record.rc == 0
+        fail_msg: "Marker {{ smoke_marker }} not found in the NiFi output directory."
 
     - name: Record the verified marker for future starts
       when: lifecycle_action == 'deploy'
       ansible.builtin.copy:
-        dest: /opt/platform/lifecycle-kafka-marker
+        dest: /opt/platform/lifecycle-nifi-marker
         content: "{{ smoke_marker }}\n"
         mode: '0600'

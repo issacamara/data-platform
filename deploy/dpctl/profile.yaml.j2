@@ -22,7 +22,5 @@ ranger:
   service: lakehouse-trino
   serviceType: trino
 metadataCatalog:
-  type: atlas
-  url: http://dp-atlas.{{ demo_dns_suffix }}:21000
-  options:
-    clusterName: demo
+  type: openmetadata
+  url: http://dp-catalog.{{ demo_dns_suffix }}:8585

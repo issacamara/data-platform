@@ -12,6 +12,24 @@ variable "region" { type = string }
 variable "zone" { type = string }
 variable "image" { type = string }
 variable "public_key" { type = string }
+variable "vms_present" {
+  type        = bool
+  default     = true
+  description = "false deletes every VM and its disks. Snapshot them first (deploy/lifecycle.sh stop)."
+}
+variable "snapshot_stamp" {
+  type        = string
+  default     = ""
+  description = "Create the VMs and disks from the dp-ROLE-boot/data-STAMP snapshots instead of the base image"
+  validation {
+    condition     = can(regex("^[a-z0-9]{0,20}$", var.snapshot_stamp))
+    error_message = "snapshot_stamp must be lowercase letters and digits."
+  }
+}
+locals {
+  active  = var.vms_present ? local.hosts : {}
+  restore = var.snapshot_stamp != ""
+}
 variable "ui_source_ranges" {
   type        = list(string)
   default     = ["10.42.0.0/24"] # the demo subnet; add a VPN range to browse from a laptop
@@ -53,22 +71,30 @@ resource "google_compute_address" "private" {
   subnetwork   = google_compute_subnetwork.demo.id
 }
 resource "google_compute_disk" "data" {
-  for_each = local.hosts
+  for_each = local.active
   name     = "dp-${each.key}-data"
   type     = "pd-balanced"
   size     = each.key == "catalog" ? 80 : 30
+  snapshot = local.restore ? "dp-${each.key}-data-${var.snapshot_stamp}" : null
+  lifecycle {
+    ignore_changes = [snapshot] # only matters when the disk is created
+  }
 }
 resource "google_compute_instance" "vm" {
-  for_each     = local.hosts
+  for_each     = local.active
   name         = "dp-${each.key}"
   machine_type = each.value
   tags         = ["dp-host", "dp-${each.key}"]
   metadata     = { ssh-keys = "deploy:${var.public_key}", block-project-ssh-keys = "TRUE" }
   boot_disk {
     initialize_params {
-      image = var.image
-      size  = 20
+      image    = local.restore ? null : var.image
+      snapshot = local.restore ? "dp-${each.key}-boot-${var.snapshot_stamp}" : null
+      size     = 20
     }
+  }
+  lifecycle {
+    ignore_changes = [boot_disk] # the source only matters at creation; never replace a running VM for it
   }
   attached_disk {
     source      = google_compute_disk.data[each.key].id
@@ -87,7 +113,6 @@ locals {
   paths = {
     ssh      = { from = ["airflow"], to = ["host"], port = "22" }
     postgres = { from = ["airflow", "hive", "ranger", "catalog"], to = ["postgres"], port = "5432" }
-    kafka    = { from = ["nifi", "spark", "atlas"], to = ["kafka"], port = "9092" }
     s3       = { from = ["spark", "trino", "hive", "airflow"], to = ["ozone"], port = "9878" }
     catalog  = { from = ["spark", "trino"], to = ["hive"], port = "9083" }
     policy   = { from = ["trino"], to = ["ranger"], port = "6080" }
@@ -112,7 +137,7 @@ resource "google_compute_firewall" "ui" {
   target_tags   = ["dp-host"]
   allow {
     protocol = "tcp"
-    ports    = ["8080", "21000", "8443", "6080"]
+    ports    = ["8080", "8443", "6080"]
   }
 }
 resource "google_compute_firewall" "iap" {
@@ -122,7 +147,7 @@ resource "google_compute_firewall" "iap" {
   target_tags   = ["dp-host"]
   allow {
     protocol = "tcp"
-    ports    = ["22", "5432", "6080", "8080", "8443", "9083", "9092", "9878", "21000"]
+    ports    = ["22", "5432", "6080", "8080", "8443", "9083", "9878"]
   }
 }
 resource "google_compute_firewall" "iap_browser" {
@@ -151,5 +176,5 @@ output "private_ips" {
   value = { for k, v in google_compute_address.private : k => v.address }
 }
 output "jump_ip" {
-  value = google_compute_instance.vm["airflow"].network_interface[0].access_config[0].nat_ip
+  value = try(google_compute_instance.vm["airflow"].network_interface[0].access_config[0].nat_ip, null)
 }

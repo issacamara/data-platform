@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       install_core:
-        description: Install and verify PostgreSQL and Kafka after bootstrap
+        description: Install and verify PostgreSQL after bootstrap
         type: boolean
         default: false
       install_ozone:
@@ -20,11 +20,7 @@ on:
         type: boolean
         default: false
       install_nifi:
-        description: Install NiFi and verify a flow publishes to Kafka
-        type: boolean
-        default: false
-      install_atlas:
-        description: Build and install Atlas and verify its metadata survives a restart
+        description: Install NiFi and verify a flow writes a record
         type: boolean
         default: false
       install_airflow:
@@ -73,12 +69,9 @@ jobs:
           INSTALL_ANALYTICS: ${{ inputs.install_analytics }}
           INSTALL_ACCESS: ${{ inputs.install_access }}
           INSTALL_NIFI: ${{ inputs.install_nifi }}
-          INSTALL_ATLAS: ${{ inputs.install_atlas }}
           INSTALL_AIRFLOW: ${{ inputs.install_airflow }}
-          KAFKA_CLUSTER_ID: ${{ vars.KAFKA_CLUSTER_ID }}
           DEMO_DATABASE_PASSWORDS: ${{ (inputs.install_core || inputs.install_analytics || inputs.install_access || inputs.install_airflow) && secrets.DEMO_DATABASE_PASSWORDS || '' }}
           DEMO_ACCESS_PASSWORDS: ${{ inputs.install_access && secrets.DEMO_ACCESS_PASSWORDS || '' }}
           DEMO_NIFI_SECRETS: ${{ inputs.install_nifi && secrets.DEMO_NIFI_SECRETS || '' }}
-          DEMO_ATLAS_SECRETS: ${{ inputs.install_atlas && secrets.DEMO_ATLAS_SECRETS || '' }}
           DEMO_CATALOG_SECRETS: ${{ inputs.install_analytics && secrets.DEMO_CATALOG_SECRETS || '' }}
         run: bash deploy/bootstrap.sh

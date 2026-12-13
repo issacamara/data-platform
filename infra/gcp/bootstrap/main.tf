@@ -62,7 +62,7 @@ resource "google_service_account_iam_member" "deploy_github" {
   member             = "principal://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/subject/${var.deploy_subject}"
 }
 locals {
-  demo_vms = ["airflow", "atlas", "catalog", "hive", "kafka", "nifi", "ozone", "postgres", "ranger", "spark", "trino"]
+  demo_vms = ["airflow", "catalog", "hive", "nifi", "ozone", "postgres", "ranger", "spark", "trino"]
 }
 resource "google_project_iam_custom_role" "lifecycle" {
   role_id     = "dpDemoInstanceLifecycle"

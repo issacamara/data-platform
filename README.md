@@ -22,7 +22,7 @@ Use a single public SSH entry point. During host configuration, allow SSH to the
 
 ## Service installation order
 
-Boot Airflow VM first for SSH. Start its scheduler last. Install PostgreSQL and Kafka first. Start Ozone and Hive Metastore before Spark. Start Ranger before Trino. Deploy NiFi, Atlas, and Airflow once their backing services are ready.
+Boot Airflow VM first for SSH. Start its scheduler last. Install PostgreSQL first. Start Ozone and Hive Metastore before Spark. Start Ranger before Trino. Deploy NiFi and Airflow once their backing services are ready.
 
 After `stop`, use `start` in the Demo platform workflow to bring VMs, Docker, and existing containers back online. Startup checks dependencies and restores the Airflow DAGs paused by shutdown. Use `deploy` to install services or repair missing containers.
 

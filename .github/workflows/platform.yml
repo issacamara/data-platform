@@ -40,7 +40,7 @@ jobs:
           sudo apt-get install --yes --no-install-recommends ansible-core
       - name: Authenticate Terraform provisioner
         id: provision
-        if: inputs.action == 'deploy'
+        if: inputs.action != 'destroy'
         uses: google-github-actions/auth@v3
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
@@ -83,10 +83,8 @@ jobs:
           LIFECYCLE_CREDENTIALS: ${{ steps.lifecycle.outputs.credentials_file_path }}
           BOOTSTRAP_CREDENTIALS: ${{ steps.bootstrap.outputs.credentials_file_path }}
           DESTROY_CREDENTIALS: ${{ steps.destroy.outputs.credentials_file_path }}
-          KAFKA_CLUSTER_ID: ${{ inputs.action == 'deploy' && vars.KAFKA_CLUSTER_ID || '' }}
           DEMO_DATABASE_PASSWORDS: ${{ inputs.action == 'deploy' && secrets.DEMO_DATABASE_PASSWORDS || '' }}
           DEMO_ACCESS_PASSWORDS: ${{ inputs.action == 'deploy' && secrets.DEMO_ACCESS_PASSWORDS || '' }}
           DEMO_NIFI_SECRETS: ${{ inputs.action == 'deploy' && secrets.DEMO_NIFI_SECRETS || '' }}
-          DEMO_ATLAS_SECRETS: ${{ inputs.action == 'deploy' && secrets.DEMO_ATLAS_SECRETS || '' }}
           DEMO_CATALOG_SECRETS: ${{ inputs.action == 'deploy' && secrets.DEMO_CATALOG_SECRETS || '' }}
         run: bash deploy/lifecycle.sh "$ACTION"
