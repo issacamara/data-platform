@@ -167,6 +167,41 @@ resource "google_storage_bucket_iam_member" "state_others" {
   member = "serviceAccount:${each.value.email}"
 }
 
+# Secret shells and who may read them. Values are added by hand (gcloud secrets versions add),
+# never by Terraform, so they stay out of state. Needs secretmanager.googleapis.com enabled.
+locals {
+  secret_readers = {
+    SSH_PRIVATE_KEY         = ["provision", "bootstrap", "destroyer"]
+    TF_PLAN_PASSPHRASE      = ["provision"]
+    DEMO_DATABASE_PASSWORDS = ["bootstrap"]
+    DEMO_ACCESS_PASSWORDS   = ["bootstrap"]
+    DEMO_NIFI_SECRETS       = ["bootstrap"]
+    DEMO_CATALOG_SECRETS    = ["bootstrap"]
+  }
+  secret_accounts = {
+    provision = google_service_account.provision.email
+    bootstrap = google_service_account.bootstrap.email
+    destroyer = google_service_account.destroyer.email
+  }
+  # Keys are static names so for_each works before the accounts exist.
+  secret_grants = merge([
+    for secret, accounts in local.secret_readers : { for account in accounts : "${secret}/${account}" => { secret = secret, account = account } }
+  ]...)
+}
+resource "google_secret_manager_secret" "demo" {
+  for_each  = local.secret_readers
+  secret_id = each.key
+  replication {
+    auto {}
+  }
+}
+resource "google_secret_manager_secret_iam_member" "reader" {
+  for_each  = local.secret_grants
+  secret_id = google_secret_manager_secret.demo[each.value.secret].id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${local.secret_accounts[each.value.account]}"
+}
+
 output "destroy_service_account" {
   value = google_service_account.destroyer.email
 }

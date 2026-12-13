@@ -58,20 +58,32 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_BOOTSTRAP_SERVICE_ACCOUNT }}
       - uses: google-github-actions/setup-gcloud@v3
+      - name: Read secrets from Secret Manager
+        env:
+          GCP_PROJECT: ${{ vars.GCP_PROJECT }}
+          INSTALL_CORE: ${{ inputs.install_core }}
+          INSTALL_ANALYTICS: ${{ inputs.install_analytics }}
+          INSTALL_ACCESS: ${{ inputs.install_access }}
+          INSTALL_NIFI: ${{ inputs.install_nifi }}
+          INSTALL_AIRFLOW: ${{ inputs.install_airflow }}
+        run: |
+          names=(SSH_PRIVATE_KEY)
+          if [[ $INSTALL_CORE == true || $INSTALL_ANALYTICS == true || $INSTALL_ACCESS == true || $INSTALL_AIRFLOW == true ]]; then
+            names+=(DEMO_DATABASE_PASSWORDS)
+          fi
+          if [[ $INSTALL_ACCESS == true ]]; then names+=(DEMO_ACCESS_PASSWORDS); fi
+          if [[ $INSTALL_NIFI == true ]]; then names+=(DEMO_NIFI_SECRETS); fi
+          if [[ $INSTALL_ANALYTICS == true ]]; then names+=(DEMO_CATALOG_SECRETS); fi
+          bash deploy/fetch-secrets.sh "$GCP_PROJECT" "${names[@]}"
       - name: Open SSH and bootstrap Docker
         env:
           TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
           TF_VAR_project: ${{ vars.GCP_PROJECT }}
           TF_VAR_zone: ${{ vars.GCP_ZONE }}
-          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
           INSTALL_CORE: ${{ inputs.install_core }}
           INSTALL_OZONE: ${{ inputs.install_ozone }}
           INSTALL_ANALYTICS: ${{ inputs.install_analytics }}
           INSTALL_ACCESS: ${{ inputs.install_access }}
           INSTALL_NIFI: ${{ inputs.install_nifi }}
           INSTALL_AIRFLOW: ${{ inputs.install_airflow }}
-          DEMO_DATABASE_PASSWORDS: ${{ (inputs.install_core || inputs.install_analytics || inputs.install_access || inputs.install_airflow) && secrets.DEMO_DATABASE_PASSWORDS || '' }}
-          DEMO_ACCESS_PASSWORDS: ${{ inputs.install_access && secrets.DEMO_ACCESS_PASSWORDS || '' }}
-          DEMO_NIFI_SECRETS: ${{ inputs.install_nifi && secrets.DEMO_NIFI_SECRETS || '' }}
-          DEMO_CATALOG_SECRETS: ${{ inputs.install_analytics && secrets.DEMO_CATALOG_SECRETS || '' }}
         run: bash deploy/bootstrap.sh
