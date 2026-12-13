@@ -28,7 +28,10 @@ tunnel ozone    9878  9878
 
 cat <<'T'
 Web Preview -> "Change port", then open:
-  Ozone warehouse 8090 | OpenMetadata 8585
+  Ozone warehouse 8090
   Airflow 18080 | Ranger 16080 | NiFi 28443 | Trino 29443
+OpenMetadata: use a local tunnel instead of Web Preview (its sign-in breaks there):
+  gcloud compute start-iap-tunnel dp-catalog 8585 --local-host-port=localhost:8585 --zone=<zone> --project=<project>
+  then open http://localhost:8585
 TCP on localhost: Postgres 5432, Hive metastore 9083, Ozone S3 9878
 T

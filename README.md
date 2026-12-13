@@ -28,4 +28,4 @@ After `stop`, use `start` in the Demo platform workflow to bring VMs, Docker, an
 
 Iceberg runs inside Spark and Trino. Both use Hive Metastore for the catalog and Ozone for object storage. Ranger enforces SQL access through Trino. The ODCS and ODPS schemas and validator belong in the deployment validation tooling.
 
-OpenMetadata indexes the allowed Trino table in private OpenSearch. Cloud Shell Web Preview exposes the catalog on port 8585 and the read-only Ozone warehouse browser on 8090.
+OpenMetadata indexes the allowed Trino table in private OpenSearch. Open the catalog through a local IAP tunnel on `localhost:8585`, since Cloud Shell Web Preview's cookie forwarding breaks sign-in. The read-only Ozone warehouse browser on 8090 is still exposed through Web Preview.
