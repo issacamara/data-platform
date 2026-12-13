@@ -12,7 +12,7 @@ esac
 : "${TF_STATE_BUCKET:?}" "${TF_VAR_project:?}" "${TF_VAR_zone:?}" "${SSH_PRIVATE_KEY:?}"
 if [[ "$operation" == install ]]; then
   if [[ ${INSTALL_CORE:-false} == true ]]; then
-    : "${KAFKA_CLUSTER_ID:?}" "${DEMO_DATABASE_PASSWORDS:?}"
+    : "${DEMO_DATABASE_PASSWORDS:?}"
   fi
   if [[ ${INSTALL_ANALYTICS:-false} == true || ${INSTALL_AIRFLOW:-false} == true ]]; then
     : "${DEMO_DATABASE_PASSWORDS:?}"
@@ -25,9 +25,6 @@ if [[ "$operation" == install ]]; then
   fi
   if [[ ${INSTALL_NIFI:-false} == true ]]; then
     : "${DEMO_NIFI_SECRETS:?}"
-  fi
-  if [[ ${INSTALL_ATLAS:-false} == true ]]; then
-    : "${DEMO_ATLAS_SECRETS:?}"
   fi
 fi
 umask 077
@@ -120,9 +117,6 @@ if [[ ${INSTALL_ACCESS:-false} == true ]]; then
 fi
 if [[ ${INSTALL_NIFI:-false} == true ]]; then
   timeout --kill-after=15s 15m ansible-playbook deploy/ansible/install-nifi.yml "${limit[@]}"
-fi
-if [[ ${INSTALL_ATLAS:-false} == true ]]; then
-  timeout --kill-after=15s 75m ansible-playbook deploy/ansible/install-atlas.yml "${limit[@]}"
 fi
 if [[ ${INSTALL_AIRFLOW:-false} == true ]]; then
   timeout --kill-after=15s 30m ansible-playbook deploy/ansible/install-airflow.yml "${limit[@]}"

@@ -21,6 +21,9 @@ includedPermissions:
   - compute.routers.delete
   - compute.routers.get
   - compute.routers.update
+  - compute.snapshots.delete
+  - compute.snapshots.get
+  - compute.snapshots.list
   - compute.subnetworks.delete
   - compute.subnetworks.get
   - compute.zoneOperations.get

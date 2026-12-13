@@ -7,7 +7,7 @@
     dockerfile: "../../images/{{ inventory_hostname }}/Dockerfile"
     image_tag: "data-platform/{{ inventory_hostname }}:{{ lookup('ansible.builtin.file', dockerfile) | hash('sha256') }}"
     catalog_secrets: "{{ lookup('ansible.builtin.env', 'DEMO_CATALOG_SECRETS') | from_json }}"
-    catalog_env: [CATALOG_USER, CATALOG_PASSWORD, OPENMETADATA_USER, OPENMETADATA_PASSWORD]
+    catalog_env: [OPENMETADATA_USER, OPENMETADATA_PASSWORD]
   tasks:
     - name: Check Spark catalog credentials
       when: inventory_hostname == 'spark'

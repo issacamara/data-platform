@@ -1,4 +1,4 @@
-"""Exercise the real lifecycle entry point with simulated GCE and Ansible."""
+"""Exercise the real lifecycle entry point with simulated GCE, Terraform and Ansible."""
 import os
 import subprocess
 import tempfile
@@ -6,10 +6,29 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+ROLES = "postgres ozone hive spark ranger trino nifi catalog airflow".split()
 GCLOUD = """#!/bin/bash
 set -eu
 if [[ $2 = firewall-rules ]]; then
   [[ $3 = create || $3 = delete ]]
+  exit
+fi
+if [[ $2 = snapshots ]]; then
+  case "$3" in
+    create)
+      echo "snapshot $4" >> "$TRACE"
+      echo "$4 ${SNAP_STATUS} ${4##*-}" >> "$SNAPSHOTS" ;;
+    list) cat "$SNAPSHOTS" ;;
+    delete)
+      shift 3
+      while [[ ${1:-} = dp-* ]]; do
+        echo "snapshot-delete $1" >> "$TRACE"
+        grep -v "^$1 " "$SNAPSHOTS" > "$SNAPSHOTS.new" || true
+        mv "$SNAPSHOTS.new" "$SNAPSHOTS"
+        shift
+      done ;;
+    *) exit 9 ;;
+  esac
   exit
 fi
 case "$3" in
@@ -17,6 +36,9 @@ case "$3" in
   describe)
     if [[ $* = *accessConfigs* ]]; then
       echo 192.0.2.10
+    elif grep -qx "${4#dp-}" "$ABSENT"; then
+      echo "ERROR: The resource 'projects/test/zones/test/instances/$4' was not found" >&2
+      exit 1
     elif [[ $RUNNING = all || " $RUNNING " = *" ${4#dp-} "* ]]; then
       echo RUNNING
     else
@@ -34,6 +56,31 @@ case "$3" in
   *) exit 9 ;;
 esac
 """
+# Applying vms_present=false deletes every VM, true recreates them.
+TERRAFORM = """#!/bin/bash
+set -eu
+case "$2" in
+  init|output|validate) ;;
+  plan)
+    out=
+    vars=
+    for arg in "$@"; do
+      case "$arg" in
+        -out=*) out=${arg#-out=} ;;
+        -var=*) vars="$vars ${arg#-var=}" ;;
+      esac
+    done
+    echo "$vars" > "$out" ;;
+  apply)
+    vars=$(cat "${@: -1}")
+    echo "terraform apply$vars" >> "$TRACE"
+    case "$vars" in
+      *vms_present=false*) printf '%s\\n' postgres ozone hive spark ranger trino nifi catalog airflow > "$ABSENT" ;;
+      *vms_present=true*) : > "$ABSENT" ;;
+    esac ;;
+  *) exit 9 ;;
+esac
+"""
 ANSIBLE_PLAYBOOK = """#!/bin/bash
 set -eu
 hosts=${2#--limit=}
@@ -48,16 +95,19 @@ esac
 
 
 class TestLifecycle(unittest.TestCase):
-    def run_action(self, action, running="", fail="", legacy=False):
+    def run_action(self, action, running="", fail="", legacy=False, absent=False, seed=(),
+                   partial=(), snap_status="READY", ok=None):
+        roles = [r for r in ROLES if not (legacy and r == "catalog")]
         with tempfile.TemporaryDirectory() as tmp:
             stubs = {
                 "gcloud": GCLOUD,
                 "ansible-playbook": ANSIBLE_PLAYBOOK,
                 "ansible": '#!/bin/bash\necho "wait-for-ssh $1" >> "$TRACE"\n',
-                "terraform": '#!/bin/bash\n[[ $2 = init || $2 = output ]]\n',
+                "terraform": TERRAFORM,
                 "jq": "#!/bin/bash\nprintf '[platform]\\nairflow\\n'\n",
                 "ssh-keygen": "#!/bin/bash\nexit 0\n",
                 "curl": "#!/bin/bash\necho 192.0.2.20\n",
+                "sleep": "#!/bin/bash\nexit 0\n",
             }
             for name, body in stubs.items():
                 path = Path(tmp, name)
@@ -65,41 +115,49 @@ class TestLifecycle(unittest.TestCase):
                 path.chmod(0o755)
             trace = Path(tmp, "trace")
             trace.touch()
+            Path(tmp, "absent").write_text("".join(f"{r}\n" for r in roles) if absent else "")
+            # A seeded set holds a boot and data snapshot per role; a partial one only the boot snapshots.
+            lines = [f"dp-{r}-{k}-{s} READY {s}" for s in seed for r in roles for k in ("boot", "data")]
+            lines += [f"dp-{r}-boot-{s} READY {s}" for s in partial for r in roles]
+            Path(tmp, "snapshots").write_text("".join(f"{line}\n" for line in lines))
             env = dict.fromkeys(
-                "TF_STATE_BUCKET TF_VAR_project TF_VAR_zone SSH_PRIVATE_KEY "
-                "LIFECYCLE_CREDENTIALS BOOTSTRAP_CREDENTIALS GITHUB_RUN_ID GITHUB_RUN_ATTEMPT".split(),
+                "TF_STATE_BUCKET TF_VAR_project TF_VAR_zone TF_VAR_region TF_VAR_image SSH_PRIVATE_KEY "
+                "LIFECYCLE_CREDENTIALS BOOTSTRAP_CREDENTIALS PROVISION_CREDENTIALS "
+                "GITHUB_RUN_ID GITHUB_RUN_ATTEMPT".split(),
                 "test",
             )
             env.update(PATH=tmp + ":" + os.environ["PATH"], RUNNER_TEMP=tmp, TRACE=str(trace),
-                       RUNNING=running, FAIL_STAGE=fail, LEGACY="yes" if legacy else "no")
+                       RUNNING=running, FAIL_STAGE=fail, LEGACY="yes" if legacy else "no",
+                       ABSENT=str(Path(tmp, "absent")), SNAPSHOTS=str(Path(tmp, "snapshots")),
+                       SNAP_STATUS=snap_status)
             result = subprocess.run(["/bin/bash", "deploy/lifecycle.sh", action], cwd=ROOT, env=env)
-            self.assertEqual(result.returncode == 0, not fail)
+            self.assertEqual(result.returncode == 0, ok if ok is not None else not fail)
             return trace.read_text().splitlines()
 
     def test_cold_start(self):
         steps = self.run_action("start")
         self.assertEqual(steps[:2], ["start dp-airflow", "wait-for-ssh airflow"])
         self.assertEqual([s for s in steps if s.startswith("start-services ")], [
-            "start-services postgres kafka", "start-services ozone", "start-services hive",
+            "start-services postgres", "start-services ozone", "start-services hive",
             "start-services spark", "start-services ranger", "start-services trino",
-            "start-services nifi", "start-services atlas", "start-services catalog",
+            "start-services nifi", "start-services catalog",
             "start-services airflow",
         ])
-        self.assertLess(steps.index("start-services postgres kafka"), steps.index("start dp-atlas"))
         self.assertLess(steps.index("start-services trino"), steps.index("start dp-catalog"))
         self.assertEqual(steps[-1], "start-services airflow")
         self.assertEqual(steps.count("start dp-airflow"), 1)
-        self.assertIn("start dp-postgres dp-kafka", steps)
+        self.assertIn("start dp-postgres", steps)
+        self.assertFalse([s for s in steps if s.startswith("terraform")])
 
     def test_failed_foundation(self):
-        steps = self.run_action("start", fail="postgres kafka")
-        self.assertEqual(steps[-1], "start-services postgres kafka")
-        self.assertNotIn("start dp-atlas", steps)
+        steps = self.run_action("start", fail="postgres")
+        self.assertEqual(steps[-1], "start-services postgres")
+        self.assertNotIn("start dp-ozone", steps)
 
     def test_partial_retry(self):
-        steps = self.run_action("start", running="airflow postgres kafka ozone")
+        steps = self.run_action("start", running="airflow postgres ozone")
         self.assertEqual(next(s for s in steps if s.startswith("start ")), "start dp-hive")
-        self.assertIn("start-services postgres kafka", steps)
+        self.assertIn("start-services postgres", steps)
 
     def test_repeat_start_on_running_vms(self):
         steps = self.run_action("start", running="all")
@@ -113,18 +171,74 @@ class TestLifecycle(unittest.TestCase):
         self.assertNotIn("start-services catalog", steps)
         self.assertEqual(steps[-1], "start-services airflow")
 
+    def test_start_restores_deleted_vms_from_the_newest_complete_set(self):
+        steps = self.run_action("start", absent=True, seed=("20260101t000000", "20260102t000000"),
+                                partial=("20260103t000000",))
+        restore = "terraform apply vms_present=true snapshot_stamp=20260102t000000"
+        self.assertIn(restore, steps)
+        self.assertLess(steps.index(restore), steps.index("wait-for-ssh airflow"))
+        self.assertFalse([s for s in steps if s.startswith("start dp-")])
+        self.assertEqual(len([s for s in steps if s.startswith("start-services ")]), 9)
+        self.assertEqual(steps[-1], "start-services airflow")
+
+    def test_start_without_a_snapshot_set(self):
+        steps = self.run_action("start", absent=True, partial=("20260103t000000",), ok=False)
+        self.assertEqual(steps, [])
+
+    def test_legacy_restore_uses_the_eight_role_set(self):
+        steps = self.run_action("start", legacy=True, absent=True, seed=("20260101t000000",))
+        self.assertIn("terraform apply vms_present=true snapshot_stamp=20260101t000000", steps)
+        self.assertNotIn("start-services catalog", steps)
+
     def test_stop_order(self):
         steps = self.run_action("stop", running="all")
         self.assertEqual([s for s in steps if s.startswith("stop-services ")], [
-            f"stop-services {role}" for role in "airflow catalog atlas nifi trino ranger spark hive ozone kafka postgres".split()
+            f"stop-services {role}" for role in "airflow catalog nifi trino ranger spark hive ozone postgres".split()
         ])
-        self.assertLess(steps.index("stop dp-atlas"), steps.index("stop dp-kafka"))
-        self.assertEqual(steps[-1], "stop dp-airflow")
+        self.assertLess(steps.index("stop dp-catalog"), steps.index("stop dp-postgres"))
+        first_snapshot = min(i for i, s in enumerate(steps) if s.startswith("snapshot dp-"))
+        self.assertLess(steps.index("stop dp-airflow"), first_snapshot)
+
+    def test_stop_snapshots_boot_and_data_disks_before_deleting(self):
+        steps = self.run_action("stop", running="all")
+        snapshots = [s for s in steps if s.startswith("snapshot dp-")]
+        self.assertEqual(len(snapshots), 18)
+        for role in ROLES:
+            for kind in ("boot", "data"):
+                self.assertTrue([s for s in snapshots if s.startswith(f"snapshot dp-{role}-{kind}-")])
+        delete = next(i for i, s in enumerate(steps) if s.startswith("terraform apply"))
+        self.assertEqual(steps[delete].split()[2:], ["vms_present=false", "snapshot_stamp="])
+        self.assertTrue(all(steps.index(s) < delete for s in snapshots))
+
+    def test_stop_keeps_the_vms_until_snapshots_are_ready(self):
+        steps = self.run_action("stop", running="all", snap_status="UPLOADING", ok=False)
+        self.assertEqual(len([s for s in steps if s.startswith("snapshot dp-")]), 18)
+        self.assertFalse([s for s in steps if s.startswith("terraform")])
+
+    def test_stop_prunes_to_two_complete_sets(self):
+        old = ("20250101t000000", "20250102t000000", "20250103t000000")
+        steps = self.run_action("stop", running="all", seed=old, partial=("20250104t000000",))
+        deleted = {s for s in steps if s.startswith("snapshot-delete ")}
+        self.assertEqual(len(deleted), 18 * 2 + 9)
+        self.assertIn("snapshot-delete dp-postgres-boot-20250101t000000", deleted)
+        self.assertIn("snapshot-delete dp-postgres-boot-20250104t000000", deleted)
+        self.assertNotIn("snapshot-delete dp-postgres-boot-20250103t000000", deleted)
+
+    def test_stop_snapshots_a_stack_that_is_only_powered_off(self):
+        steps = self.run_action("stop")
+        self.assertEqual(len([s for s in steps if s.startswith("snapshot dp-")]), 18)
+        self.assertTrue([s for s in steps if s.startswith("terraform apply vms_present=false")])
+        self.assertFalse([s for s in steps if s.startswith(("stop-services", "stop dp-"))])
+
+    def test_stop_when_everything_is_already_deleted(self):
+        self.assertEqual(self.run_action("stop", absent=True, seed=("20260101t000000",)), [])
 
     def test_partial_legacy_stop(self):
-        self.assertEqual(self.run_action("stop", running="kafka", legacy=True), [
-            "start dp-airflow", "stop-services airflow", "stop-services kafka", "stop dp-kafka", "stop dp-airflow",
+        steps = self.run_action("stop", running="ozone", legacy=True)
+        self.assertEqual([s for s in steps if not s.startswith(("snapshot", "terraform"))], [
+            "start dp-airflow", "stop-services airflow", "stop-services ozone", "stop dp-ozone", "stop dp-airflow",
         ])
+        self.assertEqual(len([s for s in steps if s.startswith("snapshot dp-")]), 16)
 
 
 if __name__ == "__main__":

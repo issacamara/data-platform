@@ -1,3 +1,0 @@
----
-# Fixed demo login shared by install and startup readiness checks.
-atlas_admin_password: Admin1234567

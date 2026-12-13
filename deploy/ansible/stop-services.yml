@@ -31,7 +31,7 @@
     - name: Stop containers and retain their volumes
       when: compose_file.stat.exists
       ansible.builtin.command:
-        cmd: "docker compose stop --timeout {{ 120 if inventory_hostname == 'atlas' else 90 }}"
+        cmd: docker compose stop --timeout 90
         chdir: /opt/platform
       register: compose_stop
       changed_when: compose_stop.stderr is search('Stopped')

@@ -1,17 +1,18 @@
-"""Build a GenerateFlowFile -> PublishKafka flow through the NiFi REST API and run it once.
+"""Build a GenerateFlowFile -> PutFile flow through the NiFi REST API and run it once.
 
-Usage: smoke-flow.py BOOTSTRAP TOPIC MARKER, with the admin password on stdin.
+Usage: smoke-flow.py MARKER, with the admin password on stdin.
 """
 
 import json
 import ssl
 import sys
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
-bootstrap, topic, marker = sys.argv[1:4]
+marker = sys.argv[1]
+# Inside the persisted `state` volume, so the record survives container restarts.
+smoke_dir = "/opt/nifi/nifi-current/state/smoke-out"
 password = sys.stdin.readline().rstrip("\n")
 base = "https://localhost:8443/nifi-api"
 # shortcut: NiFi's self-signed certificate is not verified on loopback; use a CA-signed one before exposing it.
@@ -55,33 +56,16 @@ token = call("POST", "/access/token", form={"username": "admin", "password": pas
 root = call("GET", "/flow/process-groups/root")["processGroupFlow"]["id"]
 group = create(f"/process-groups/{root}/process-groups", {"name": f"install-smoke-{marker}"})
 
-service = create(f"/process-groups/{group}/controller-services", {
-    "type": "org.apache.nifi.kafka.service.Kafka3ConnectionService",
-    "name": "kafka",
-    "properties": {"bootstrap.servers": bootstrap, "security.protocol": "PLAINTEXT"},
-})
-set_state("controller-services", service, "ENABLED")
-for _ in range(30):
-    if call("GET", f"/controller-services/{service}")["component"]["state"] == "ENABLED":
-        break
-    time.sleep(2)
-else:
-    sys.exit("Kafka connection service did not enable")
-
 generate = create(f"/process-groups/{group}/processors", {
     "type": "org.apache.nifi.processors.standard.GenerateFlowFile",
     "name": "generate",
     "config": {"properties": {"Data Format": "Text", "Custom Text": marker}},
 })
 publish = create(f"/process-groups/{group}/processors", {
-    "type": "org.apache.nifi.kafka.processors.PublishKafka",
+    "type": "org.apache.nifi.processors.standard.PutFile",
     "name": "publish",
     "config": {
-        "properties": {
-            "Kafka Connection Service": service,
-            "Topic Name": topic,
-            "Transactions Enabled": "false",
-        },
+        "properties": {"Directory": smoke_dir},
         "autoTerminatedRelationships": ["success", "failure"],
     },
 })
@@ -95,4 +79,4 @@ for ident in (generate, publish):
     require_valid("processors", ident)
 set_state("processors", publish, "RUNNING")
 set_state("processors", generate, "RUN_ONCE")
-print(f"NiFi flow published marker {marker}")
+print(f"NiFi flow wrote marker {marker}")

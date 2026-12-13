@@ -2,22 +2,20 @@
 
 Use a GitHub-hosted Ubuntu runner, one Compute Engine VM per server role, and Docker Compose on each host. Run all Terraform commands through GitHub Actions. Run other repository commands at the checkout root. Commands labeled **host** run on the named VM.
 
-## 1. Define eleven hosts
+## 1. Define nine hosts
 
-Save as `infra/gcp/hosts.tf`. These demo sizes assume one job at a time. The 30 GiB data disk on each host holds Docker images and volumes. Increase Atlas disk or memory if its backing services need more during cold start.
+Save as `infra/gcp/hosts.tf`. These demo sizes assume one job at a time. The 30 GiB data disk on each host holds Docker images and volumes. Increase catalog disk or memory if its backing services need more during cold start.
 
 ```hcl
 locals {
   hosts = {
     postgres = "e2-small"
-    kafka    = "e2-medium"
     ozone    = "e2-standard-2"
     hive     = "e2-medium"
     spark    = "e2-standard-2"
     ranger   = "e2-medium"
     trino    = "e2-standard-2"
     nifi     = "e2-medium"
-    atlas    = "e2-standard-4"
     catalog  = "e2-standard-4"
     airflow  = "e2-medium"
   }
@@ -35,7 +33,7 @@ gh run list --repo issacamara/data-platform --workflow runner-tools.yml --limit 
 
 The GitHub `demo` environment requires owner approval. Its Workload Identity Federation provider checks the immutable owner ID and the `main` branch. The state bucket is `gs://lakehouse-data-platform-tfstate-370806528729` in `europe-west1`. Terraform's GCS backend locks state automatically.
 
-The GitHub lifecycle service account can access the state bucket and inspect, start, and stop the eleven named demo VMs in `europe-west1-b`. Step 3 uses the separate account configured as `GCP_TERRAFORM_SERVICE_ACCOUNT`, with the existing workload identity provider and access to the state bucket. Its custom Compute role is defined in `infra/gcp/iam/terraform-provisioner.yaml`. Temporary firewall changes and destroy need separate authorization.
+The GitHub lifecycle service account can access the state bucket and inspect, start, and stop the nine named demo VMs in `europe-west1-b`. Step 3 uses the separate account configured as `GCP_TERRAFORM_SERVICE_ACCOUNT`, with the existing workload identity provider and access to the state bucket. Its custom Compute role is defined in `infra/gcp/iam/terraform-provisioner.yaml`. Temporary firewall changes and destroy need separate authorization.
 
 | Input | Example or purpose |
 | --- | --- |
@@ -84,6 +82,24 @@ variable "region"     { type = string }
 variable "zone"       { type = string }
 variable "image"      { type = string }
 variable "public_key" { type = string }
+variable "vms_present" {
+  type        = bool
+  default     = true
+  description = "false deletes every VM and its disks. Snapshot them first (deploy/lifecycle.sh stop)."
+}
+variable "snapshot_stamp" {
+  type        = string
+  default     = ""
+  description = "Create the VMs and disks from the dp-ROLE-boot/data-STAMP snapshots instead of the base image"
+  validation {
+    condition     = can(regex("^[a-z0-9]{0,20}$", var.snapshot_stamp))
+    error_message = "snapshot_stamp must be lowercase letters and digits."
+  }
+}
+locals {
+  active  = var.vms_present ? local.hosts : {}
+  restore = var.snapshot_stamp != ""
+}
 
 provider "google" {
   project = var.project
@@ -120,22 +136,30 @@ resource "google_compute_address" "private" {
   subnetwork   = google_compute_subnetwork.demo.id
 }
 resource "google_compute_disk" "data" {
-  for_each = local.hosts
+  for_each = local.active
   name     = "dp-${each.key}-data"
   type     = "pd-balanced"
   size     = each.key == "catalog" ? 80 : 30
+  snapshot = local.restore ? "dp-${each.key}-data-${var.snapshot_stamp}" : null
+  lifecycle {
+    ignore_changes = [snapshot] # only matters when the disk is created
+  }
 }
 resource "google_compute_instance" "vm" {
-  for_each     = local.hosts
+  for_each     = local.active
   name         = "dp-${each.key}"
   machine_type = each.value
   tags         = ["dp-host", "dp-${each.key}"]
   metadata     = { ssh-keys = "deploy:${var.public_key}", block-project-ssh-keys = "TRUE" }
   boot_disk {
     initialize_params {
-      image = var.image
-      size  = 20
+      image    = local.restore ? null : var.image
+      snapshot = local.restore ? "dp-${each.key}-boot-${var.snapshot_stamp}" : null
+      size     = 20
     }
+  }
+  lifecycle {
+    ignore_changes = [boot_disk] # the source only matters at creation; never replace a running VM for it
   }
   attached_disk {
     source      = google_compute_disk.data[each.key].id
@@ -154,7 +178,6 @@ locals {
   paths = {
     ssh      = { from = ["airflow"], to = ["host"], port = "22" }
     postgres = { from = ["airflow", "hive", "ranger", "catalog"], to = ["postgres"], port = "5432" }
-    kafka    = { from = ["nifi", "spark", "atlas"], to = ["kafka"], port = "9092" }
     s3       = { from = ["spark", "trino", "hive", "airflow"], to = ["ozone"], port = "9878" }
     catalog  = { from = ["spark", "trino"], to = ["hive"], port = "9083" }
     policy   = { from = ["trino"], to = ["ranger"], port = "6080" }
@@ -205,17 +228,17 @@ The [bootstrap playbook](deploy/ansible/bootstrap.yml) checks the attached disk 
 
 ## 5. Install and check the services
 
-Once the bootstrap workflow is on `main`, install and verify PostgreSQL and Kafka through the existing `demo` approval gate.
+Once the bootstrap workflow is on `main`, install and verify PostgreSQL through the existing `demo` approval gate.
 
 ```bash
 gh workflow run bootstrap-demo.yml --ref main -f install_core=true
 ```
 
-The `demo` environment uses a `DEMO_DATABASE_PASSWORDS` JSON secret with `admin`, `metastore`, `ranger` and `airflow` keys and a `KAFKA_CLUSTER_ID` variable. Keep the secret and cluster ID stable for the lifetime of their data volumes. The [installation playbook](deploy/ansible/install-core.yml) pins the images, verifies each application database login and checks the Kafka installation topic.
+The `demo` environment uses a `DEMO_DATABASE_PASSWORDS` JSON secret with `admin`, `metastore`, `ranger` and `airflow` keys. Keep the secret stable for the lifetime of its data volumes. The [installation playbook](deploy/ansible/install-core.yml) pins the image and verifies each application database login.
 
 Prepare each role's `compose.yaml` and related files under `deploy/compose/<role>/`. Copy the role's files to the corresponding host's `/opt/platform` directory and deploy secrets separately as protected files using Ansible Vault or GitHub environment secrets.
 
-Use the actual GCE VM names (`dp-kafka`, `dp-hive`, and so on). For zonal DNS, use `dp-ROLE.ZONE.c.PROJECT.internal` where a container needs a fully qualified name, or render Compose `extra_hosts` entries from Terraform's `private_ips`. Use the same names in Kafka advertisements and TLS certificates.
+Use the actual GCE VM names (`dp-postgres`, `dp-hive`, and so on). For zonal DNS, use `dp-ROLE.ZONE.c.PROJECT.internal` where a container needs a fully qualified name, or render Compose `extra_hosts` entries from Terraform's `private_ips`. Use the same names in TLS certificates.
 
 Open a root shell on the host before running these commands. This allows access to the protected `/opt/platform` directory. Throughout this section, `dc` means:
 
@@ -251,24 +274,6 @@ for app in metastore ranger airflow; do
       exec psql -X -v ON_ERROR_STOP=1 -U postgres -v app="$1" -f /opt/provision.sql
     ' sh "$app"
 done
-```
-
-### Kafka
-
-Copy the [Kafka role files](deploy/compose/kafka/) to the host. Generate the KRaft cluster ID once with `docker run --rm --entrypoint /opt/kafka/bin/kafka-storage.sh "$KAFKA_IMAGE" random-uuid`. Persist `KAFKA_CLUSTER_ID` and `KAFKA_IMAGE` in `.env`. Set `KAFKA_HOSTNAME` to the zonal DNS name if clients require it, and use the same hostname in NiFi.
-
-**Kafka host.** Create the installation topic. A producer on the NiFi VM will exercise the advertised listener.
-
-```bash
-dc up -d
-sudo timeout 120s bash -c '
-  until docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh \
-    --bootstrap-server localhost:9092 --list; do
-    sleep 2
-  done
-'
-dc exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 \
-  --create --if-not-exists --topic install-smoke --partitions 1 --replication-factor 1
 ```
 
 ### Ozone
@@ -309,7 +314,7 @@ Ranger registers `lakehouse-trino` and lets the analyst execute queries and sele
 
 ### NiFi
 
-After Kafka passes its checks, dispatch the NiFi install through the `demo` approval gate.
+Dispatch the NiFi install through the `demo` approval gate.
 
 ```bash
 gh workflow run bootstrap-demo.yml --ref main -f install_nifi=true
@@ -317,15 +322,7 @@ gh workflow run bootstrap-demo.yml --ref main -f install_nifi=true
 
 The `demo` environment needs a `DEMO_NIFI_SECRETS` JSON secret with `admin_password` and `sensitive_props_key` keys, each 12 or more characters from `A-Za-z0-9_-`. Keep the sensitive-properties key stable for the lifetime of the NiFi volumes.
 
-The [NiFi playbook](deploy/ansible/install-nifi.yml) pins NiFi 2.13.0 and deploys the [NiFi Compose role](deploy/compose/nifi/compose.yaml), with the UI bound to loopback. It waits for the single-user login, then [`smoke-flow.py`](deploy/compose/nifi/smoke-flow.py) uses the REST API to build a `GenerateFlowFile → PublishKafka` flow to `dp-kafka:9092` and run it once. It reads `install-smoke` on the Kafka host and requires the run's unique marker. To use the UI, forward it with `ssh -N -L 8443:localhost:8443` through the Airflow jump host.
-
-### Atlas
-
-After Kafka passes its checks, dispatch the Atlas install through the `demo` approval gate. The first run builds Atlas from source on the Atlas VM and can take about 40 minutes.
-
-```bash
-gh workflow run bootstrap-demo.yml --ref main -f install_atlas=true
-```
+The [NiFi playbook](deploy/ansible/install-nifi.yml) pins NiFi 2.13.0 and deploys the [NiFi Compose role](deploy/compose/nifi/compose.yaml), with the UI bound to loopback. It waits for the single-user login, then [`smoke-flow.py`](deploy/compose/nifi/smoke-flow.py) uses the REST API to build a `GenerateFlowFile → PutFile` flow and run it once. The playbook searches NiFi's output directory and requires the run's unique marker. To use the UI, forward it with `ssh -N -L 8443:localhost:8443` through the Airflow jump host.
 
 ## Demo logins
 
@@ -334,12 +331,11 @@ Every app uses the same demo password. The playbooks set it directly and overrid
 | App | Username | Password |
 |---|---|---|
 | Airflow | `admin` | `Admin1234567` |
-| Atlas | `admin` | `Admin1234567` |
 | NiFi | `admin` | `Admin1234567` |
 | Ranger | `admin` | `Admin1234567` |
 | Trino | `analyst` | `Admin1234567` |
 
-Hive, Ozone and Kafka have no web login.
+Hive and Ozone have no web login.
 
 The `demo` environment secrets hold the same password (set 2026-12-06), so these also work:
 
@@ -349,14 +345,8 @@ The `demo` environment secrets hold the same password (set 2026-12-06), so these
 | Ranger service users `keyadmin`, `tagsync`, `usersync` | `Admin1234567` | `DEMO_ACCESS_PASSWORDS`, keys `ranger_keyadmin`, `ranger_tagsync`, `ranger_usersync` |
 | Trino internal shared secret | `Admin1234567` | `DEMO_ACCESS_PASSWORDS`, key `trino_shared_secret` |
 | NiFi sensitive properties key | `Admin1234567` | `DEMO_NIFI_SECRETS`, key `sensitive_props_key` |
-| Atlas admin password (unused by the playbook) | `Admin1234567` | `DEMO_ATLAS_SECRETS`, key `admin_password` |
-| Kafka cluster ID | `iisJEEoyy1McCdrEYQzvJQ` | `KAFKA_CLUSTER_ID` variable |
 
 Changing these secrets does not change a running platform. Postgres roles, Ranger's database and NiFi keep the values they were first created with, so run `destroy` then `deploy` for a clean start.
-
-The [Atlas playbook](deploy/ansible/install-atlas.yml) creates the `ATLAS_HOOK` and `ATLAS_ENTITIES` topics on Kafka. It then builds the [Atlas 2.4.0 image](images/atlas/Dockerfile) from the checksum-verified Apache source with the embedded HBase and Solr profile, using digest-pinned Maven and Temurin images. The [Atlas Compose role](deploy/compose/atlas/compose.yaml) persists the installed distribution in a volume, points notifications at `dp-kafka:9092` with embedded Kafka off, and binds the API to loopback. The admin login is installed as a salted SHA-256 hash.
-
-The smoke check waits for the status `ACTIVE`, creates the `install-smoke@demo` dataset through the REST API, stops and starts Atlas, then requires the same GUID and name afterwards.
 
 ### Airflow
 
@@ -380,7 +370,21 @@ Apply the updated [bootstrap IAM module](infra/gcp/bootstrap/) with its existing
 
 In Cloud Shell, run `bash deploy/cloudshell/tunnels.sh`. Use Web Preview port **8090** to browse or download keys under `warehouse`. The signed S3 endpoint remains on 9878. Use port **8585** for OpenMetadata. Sign in as `catalog-admin@open-metadata.org`. An operator with sudo access on `dp-catalog` can read the generated password from `/srv/platform/catalog-keys/admin-password`. Back up this directory alongside PostgreSQL. It holds the DB login, JWT signing keys, and Fernet encryption key.
 
-The installer migrates a dedicated PostgreSQL database, starts OpenMetadata against private OpenSearch, and runs a one-shot Trino metadata scan with the existing Ranger analyst login. It checks search for `demo-trino.lakehouse.install.allowed`. Redeploy to refresh metadata. Start checks the persisted index before releasing Airflow. Atlas keeps its own storage.
+The installer migrates a dedicated PostgreSQL database, starts OpenMetadata against private OpenSearch, and runs a one-shot Trino metadata scan with the existing Ranger analyst login. It checks search for `demo-trino.lakehouse.install.allowed`. Redeploy to refresh metadata. Start checks the persisted index before releasing Airflow.
+### Data product quality jobs
+
+Set the `DEMO_CATALOG_SECRETS` JSON secret in the GitHub `demo` environment with `OPENMETADATA_USER` and `OPENMETADATA_PASSWORD`. Use the active OpenMetadata login. For the existing OpenMetadata demo admin, use `catalog-admin@open-metadata.org` and the password in `/srv/platform/catalog-keys/admin-password` on `dp-catalog`. New catalog installs use the secret to seed the admin password. Spark stores these credentials in its root-only `/opt/platform/.env`.
+
+If `dp-catalog-internal` was created by hand, import it once into the initialized demo Terraform state before applying any plan that adds the rule. Use the same project, state bucket, and input variables as the demo Terraform workflow.
+
+```bash
+terraform -chdir=infra/gcp import google_compute_firewall.catalog_internal \
+  "projects/${TF_VAR_project}/global/firewalls/dp-catalog-internal"
+```
+
+With the catalog running, use `bootstrap-demo.yml` on `main` with `install_analytics=true` and `install_airflow=true` to refresh the Spark runner and SSH wrapper. From the Spark container, check a TCP connection to `dp-catalog.<suffix>:8585`, where `<suffix>` is `<zone>.c.<project>.internal`.
+
+Trigger a product DAG. Check that `dq.bronze`, `dq.silver`, and `dq.gold` pass. Check the gold task log for `dq scores not pushed`, and the OpenMetadata gold table for a `Data quality:` line. Verify `dp_customer_profile`, `dp_network_usage`, `dp_billing_invoices`, and `dp_churn_risk` stay unpaused.
 
 ### Data product quality jobs
 
@@ -403,12 +407,12 @@ Dispatch [Demo platform](.github/workflows/platform.yml) from `main` once it is 
 
 | GitHub environment variable | Used for |
 | --- | --- |
-| `GCP_TERRAFORM_SERVICE_ACCOUNT` | Terraform plan and apply during deploy. Uses the [provisioner role](infra/gcp/iam/terraform-provisioner.yaml). |
-| `GCP_SERVICE_ACCOUNT` | Read and change the power state of the eleven demo VMs. |
+| `GCP_TERRAFORM_SERVICE_ACCOUNT` | Terraform plan and apply during deploy, plus the snapshots, VM and disk deletion on stop and the restore on start. Uses the [provisioner role](infra/gcp/iam/terraform-provisioner.yaml). Apply [infra/gcp/bootstrap](infra/gcp/bootstrap/main.tf) with owner credentials first so the role gains the snapshot and delete permissions. |
+| `GCP_SERVICE_ACCOUNT` | Read and change the power state of the nine demo VMs. |
 | `GCP_BOOTSTRAP_SERVICE_ACCOUNT` | Read Terraform outputs, look up the jump host, and manage per-run SSH ingress. Uses the [bootstrap role](infra/gcp/iam/bootstrap-firewall.yaml). |
 | `GCP_DESTROY_SERVICE_ACCOUNT` | Clean up stale runner ingress in `dp-demo` and apply a Terraform destroy plan. Configure this separate identity with the [destroyer role](infra/gcp/iam/terraform-destroyer.yaml), read/write access to the state bucket, and the existing workload identity provider. |
 
-Use the same project, zone, state bucket, SSH key and service secrets from steps 2–5. Run a successful `deploy` through this workflow before the first `start` so the Kafka deployment marker has been recorded.
+Use the same project, zone, state bucket, SSH key and service secrets from steps 2–5. Run a successful `deploy` through this workflow before the first `start` so the NiFi deployment marker has been recorded.
 
 ```bash
 gh workflow run platform.yml --ref main -f action=deploy
@@ -417,9 +421,9 @@ gh workflow run platform.yml --ref main -f action=start
 gh workflow run platform.yml --ref main -f action=destroy
 ```
 
-Dispatch one operation per milestone and wait for it to succeed before dispatching the next. `deploy` applies Terraform, starts any stopped VMs, bootstraps Docker, and installs and verifies the services in dependency order. `stop` stops the Compose services in reverse order, then stops the VMs with Airflow last so it can serve as the SSH jump host. On resume, the jump host boots first. Each VM stage waits for its service checks before the next stage. Kafka and Atlas topic setup precede Atlas. Trino precedes catalog ingestion. Airflow scheduler starts last. Stop pauses enabled DAGs, waits for dispatched tasks to drain, then shuts down consumers before providers. Start restores DAGs paused by stop. A failed check halts later stages. Retry the same action after fixing the fault. Persistent disks and networking remain billable while stopped.
+Dispatch one operation per milestone and wait for it to succeed before dispatching the next. `deploy` applies Terraform, starts any stopped VMs, bootstraps Docker, and installs and verifies the services in dependency order. `stop` stops the Compose services in reverse order, then stops the VMs with Airflow last so it can serve as the SSH jump host. It then snapshots the boot and data disk of every VM and waits until all snapshots are `READY`. Only then does Terraform delete the VMs and their disks (`vms_present=false`). If a snapshot fails or is not `READY` after 20 minutes, nothing is deleted. `start` recreates the VMs and disks from the newest complete snapshot set (`snapshot_stamp`) before it boots anything. Snapshots are named `dp-ROLE-boot-STAMP` and `dp-ROLE-data-STAMP` and carry the labels `dp_demo=true` and `dp_set=STAMP`. Each stop keeps the two newest complete sets and deletes the rest. `deploy` after a `stop` builds new VMs from the base image and ignores the snapshots, so use `start` to resume. On resume, the jump host boots first. Each VM stage waits for its service checks before the next stage. Trino precedes catalog ingestion. Airflow scheduler starts last. Stop pauses enabled DAGs, waits for dispatched tasks to drain, then shuts down consumers before providers. Start restores DAGs paused by stop. A failed check halts later stages. Retry the same action after fixing the fault. While stopped, only the snapshots, the reserved internal addresses and the network stay billable. Restored disks load lazily from the snapshots, so the first reads after a start are slow.
 
-A successful `start` verifies Spark and Trino can read marker `42`, Ranger explicitly denies the restricted table, Kafka still contains the NiFi record recorded by deploy, and Atlas can look up its existing dataset. `destroy` permanently deletes the managed demo infrastructure and disk data. It removes leftover runner SSH rules before deleting the VPC and checks that Terraform state is empty. The state bucket is kept for future deployments.
+A successful `start` verifies Spark and Trino can read marker `42`, Ranger explicitly denies the restricted table, NiFi's output directory still contains the record recorded by deploy. `destroy` permanently deletes the managed demo infrastructure, the disk data and every `dp_demo` snapshot. It removes leftover runner SSH rules before deleting the VPC and checks that Terraform state is empty. The state bucket is kept for future deployments.
 
 ## Opening the apps from Cloud Shell
 
