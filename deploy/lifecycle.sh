@@ -12,7 +12,7 @@ umask 077
 work_dir=$(mktemp -d "${RUNNER_TEMP:?}/demo-lifecycle.XXXXXX")
 trap 'rm -rf -- "$work_dir"' EXIT
 
-roles=(postgres ozone hive spark ranger trino nifi catalog airflow)
+roles=(postgres ozone hive spark ranger trino nifi openmetadata airflow)
 compute_flags=(--project="$TF_VAR_project" --zone="$TF_VAR_zone" --quiet)
 
 with_credentials() {
@@ -174,13 +174,13 @@ if [[ "$action" == deploy ]]; then
   with_credentials "$PROVISION_CREDENTIALS" provision
 fi
 
-# Stacks provisioned before the catalog release can still be stopped and resumed.
-# A stopped stack has no VMs, so its snapshots also say whether it had a catalog.
+# Stacks provisioned before the OpenMetadata release can still be stopped and resumed.
+# A stopped stack has no VMs, so its snapshots also say whether it had OpenMetadata.
 if [[ "$action" != deploy ]]; then
-  catalog=$(with_credentials "$LIFECYCLE_CREDENTIALS" gcloud compute instances list \
-    --project="$TF_VAR_project" --filter="name=dp-catalog AND zone:($TF_VAR_zone)" --format='value(name)')
+  openmetadata=$(with_credentials "$LIFECYCLE_CREDENTIALS" gcloud compute instances list \
+    --project="$TF_VAR_project" --filter="name=dp-openmetadata AND zone:($TF_VAR_zone)" --format='value(name)')
   snapshots=$(with_credentials "$PROVISION_CREDENTIALS" snapshot_table)
-  if [[ -z "$catalog" ]] && ! grep -q '^dp-catalog-boot-' <<<"$snapshots"; then
+  if [[ -z "$openmetadata" ]] && ! grep -q '^dp-openmetadata-boot-' <<<"$snapshots"; then
     roles=(postgres ozone hive spark ranger trino nifi airflow)
   fi
 fi
@@ -279,6 +279,6 @@ else
   stage INSTALL_ACCESS '' ranger
   stage INSTALL_ACCESS '' trino
   stage INSTALL_NIFI '' nifi
-  if grep -q '^catalog ' "$work_dir/vms"; then stage INSTALL_CATALOG '' catalog; fi
+  if grep -q '^openmetadata ' "$work_dir/vms"; then stage INSTALL_OPENMETADATA '' openmetadata; fi
   stage INSTALL_AIRFLOW spark airflow
 fi

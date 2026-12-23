@@ -16,7 +16,7 @@ locals {
     ranger   = "e2-medium"
     trino    = "e2-standard-2"
     nifi     = "e2-medium"
-    catalog  = "e2-standard-4"
+    openmetadata  = "e2-standard-4"
     airflow  = "e2-medium"
   }
 }
@@ -172,7 +172,7 @@ resource "google_compute_disk" "data" {
   for_each = local.active
   name     = "dp-${each.key}-data"
   type     = "pd-balanced"
-  size     = each.key == "catalog" ? 80 : 30
+  size     = each.key == "openmetadata" ? 80 : 30
   snapshot = local.restore ? "dp-${each.key}-data-${var.snapshot_stamp}" : null
   lifecycle {
     ignore_changes = [snapshot] # only matters when the disk is created
@@ -210,11 +210,11 @@ resource "google_compute_instance" "vm" {
 locals {
   paths = {
     ssh      = { from = ["airflow"], to = ["host"], port = "22" }
-    postgres = { from = ["airflow", "hive", "ranger", "catalog"], to = ["postgres"], port = "5432" }
+    postgres = { from = ["airflow", "hive", "ranger", "openmetadata"], to = ["postgres"], port = "5432" }
     s3       = { from = ["spark", "trino", "hive", "airflow"], to = ["ozone"], port = "9878" }
     catalog  = { from = ["spark", "trino"], to = ["hive"], port = "9083" }
     policy   = { from = ["trino"], to = ["ranger"], port = "6080" }
-    query    = { from = ["airflow", "catalog"], to = ["trino"], port = "8443" }
+    query    = { from = ["airflow", "openmetadata"], to = ["trino"], port = "8443" }
   }
 }
 resource "google_compute_firewall" "internal" {
@@ -399,44 +399,55 @@ The [ODCS workflow](.github/workflows/odcs-validate.yml) runs on pull requests t
 
 ### Warehouse browser and OpenMetadata
 
-Apply the updated [bootstrap IAM module](infra/gcp/bootstrap/) with its existing state before the first platform deploy. The VM lifecycle condition now includes `dp-catalog`. Run **Demo platform → deploy** once to upgrade an existing stack. This adds one private `e2-standard-4` VM and an 80 GiB persistent disk. Budget for compute while running and disk while stopped.
+Apply the updated [bootstrap IAM module](infra/gcp/bootstrap/) with its existing state before the first platform deploy. The VM lifecycle condition now includes `dp-openmetadata`. Run **Demo platform → deploy** once to upgrade an existing stack. This adds one private `e2-standard-4` VM and an 80 GiB persistent disk. Budget for compute while running and disk while stopped.
 
 In Cloud Shell, run `bash deploy/cloudshell/tunnels.sh`. Use Web Preview port **8090** to browse or download keys under `warehouse`. The signed S3 endpoint remains on 9878. Open OpenMetadata through a local tunnel, not Web Preview. The Web Preview's cookie forwarding to port 8090 is blocked by CORS and makes sign-in fail with a 302 and "An unexpected error occurred". Run this on your own machine, with `gcloud` authenticated to the demo project:
 
 ```bash
-gcloud compute start-iap-tunnel dp-catalog 8585 --local-host-port=localhost:8585 --zone=europe-west1-b --project=lakehouse-data-platform
+gcloud compute start-iap-tunnel dp-openmetadata 8585 --local-host-port=localhost:8585 --zone=europe-west1-b --project=lakehouse-data-platform
 ```
 
-Then open `http://localhost:8585`. Sign in as `catalog-admin@open-metadata.org`. An operator with sudo access on `dp-catalog` can read the generated password from `/srv/platform/catalog-keys/admin-password`. Back up this directory alongside PostgreSQL. It holds the DB login, JWT signing keys, and Fernet encryption key.
+Then open `http://localhost:8585`. Sign in with one of the demo accounts below. All use the password `Admin1234567`.
+
+| Account (`@open-metadata.org`) | Persona | Can do |
+| --- | --- | --- |
+| `om-admin` | Admin | Everything |
+| `data-citizen` | Regular user | Read only |
+| `data-product-owner` | Data Product Owner | Create data products and manage what they own. An admin must first create a domain, which every data product needs. |
+| `data-governor` | Data Governor, Data Governance Office team | Data Steward edits, plus glossaries, classifications, tags and policies |
+
+A stack that still has a `dp-catalog` VM cannot be upgraded in place: the new VM would get new keys that do not match the existing database. Run **Demo platform → destroy** (this erases all demo data), apply the bootstrap IAM module, then deploy.
+
+Back up this directory alongside PostgreSQL. It holds the DB login, JWT signing keys, and Fernet encryption key.
 
 The installer migrates a dedicated PostgreSQL database, starts OpenMetadata against private OpenSearch, and runs a one-shot Trino metadata scan with the existing Ranger analyst login. It checks search for `demo-trino.lakehouse.install.allowed`. Redeploy to refresh metadata. Start checks the persisted index before releasing Airflow.
 ### Data product quality jobs
 
-Set the `DEMO_CATALOG_SECRETS` JSON Secret Manager secret with `OPENMETADATA_USER` and `OPENMETADATA_PASSWORD`. Use the active OpenMetadata login. For the existing OpenMetadata demo admin, use `catalog-admin@open-metadata.org` and the password in `/srv/platform/catalog-keys/admin-password` on `dp-catalog`. New catalog installs use the secret to seed the admin password. Spark stores these credentials in its root-only `/opt/platform/.env`.
+Set the `DEMO_CATALOG_SECRETS` JSON Secret Manager secret with `OPENMETADATA_USER` and `OPENMETADATA_PASSWORD`. Use the active OpenMetadata login. For the existing OpenMetadata demo admin, use `om-admin@open-metadata.org` and `Admin1234567`. Spark stores these credentials in its root-only `/opt/platform/.env`.
 
-If `dp-catalog-internal` was created by hand, import it once into the initialized demo Terraform state before applying any plan that adds the rule. Use the same project, state bucket, and input variables as the demo Terraform workflow.
+If `dp-openmetadata-internal` was created by hand, import it once into the initialized demo Terraform state before applying any plan that adds the rule. Use the same project, state bucket, and input variables as the demo Terraform workflow.
 
 ```bash
-terraform -chdir=infra/gcp import google_compute_firewall.catalog_internal \
-  "projects/${TF_VAR_project}/global/firewalls/dp-catalog-internal"
+terraform -chdir=infra/gcp import google_compute_firewall.openmetadata_internal \
+  "projects/${TF_VAR_project}/global/firewalls/dp-openmetadata-internal"
 ```
 
-With the catalog running, use `bootstrap-demo.yml` on `main` with `install_analytics=true` and `install_airflow=true` to refresh the Spark runner and SSH wrapper. From the Spark container, check a TCP connection to `dp-catalog.<suffix>:8585`, where `<suffix>` is `<zone>.c.<project>.internal`.
+With the catalog running, use `bootstrap-demo.yml` on `main` with `install_analytics=true` and `install_airflow=true` to refresh the Spark runner and SSH wrapper. From the Spark container, check a TCP connection to `dp-openmetadata.<suffix>:8585`, where `<suffix>` is `<zone>.c.<project>.internal`.
 
 Trigger a product DAG. Check that `dq.bronze`, `dq.silver`, and `dq.gold` pass. Check the gold task log for `dq scores not pushed`, and the OpenMetadata gold table for a `Data quality:` line. Verify `dp_customer_profile`, `dp_network_usage`, `dp_billing_invoices`, and `dp_churn_risk` stay unpaused.
 
 ### Data product quality jobs with Atlas
 
-Set the `DEMO_CATALOG_SECRETS` JSON Secret Manager secret with `CATALOG_USER`, `CATALOG_PASSWORD`, `OPENMETADATA_USER`, and `OPENMETADATA_PASSWORD`. Use the active Atlas and OpenMetadata logins. For the existing OpenMetadata demo admin, use `catalog-admin@open-metadata.org` and the password in `/srv/platform/catalog-keys/admin-password` on `dp-catalog`. New catalog installs use the secret to seed the admin password. Spark stores these credentials in its root-only `/opt/platform/.env`.
+Set the `DEMO_CATALOG_SECRETS` JSON Secret Manager secret with `CATALOG_USER`, `CATALOG_PASSWORD`, `OPENMETADATA_USER`, and `OPENMETADATA_PASSWORD`. Use the active Atlas and OpenMetadata logins. For the existing OpenMetadata demo admin, use `om-admin@open-metadata.org` and `Admin1234567`. Spark stores these credentials in its root-only `/opt/platform/.env`.
 
-If `dp-catalog-internal` was created by hand, import it once into the initialized demo Terraform state before applying any plan that adds the rule. Use the same project, state bucket, and input variables as the demo Terraform workflow.
+If `dp-openmetadata-internal` was created by hand, import it once into the initialized demo Terraform state before applying any plan that adds the rule. Use the same project, state bucket, and input variables as the demo Terraform workflow.
 
 ```bash
-terraform -chdir=infra/gcp import google_compute_firewall.catalog_internal \
-  "projects/${TF_VAR_project}/global/firewalls/dp-catalog-internal"
+terraform -chdir=infra/gcp import google_compute_firewall.openmetadata_internal \
+  "projects/${TF_VAR_project}/global/firewalls/dp-openmetadata-internal"
 ```
 
-With the catalogs running, use `bootstrap-demo.yml` on `main` with `install_analytics=true` and `install_airflow=true` to refresh the Spark runner and SSH wrapper. From the Spark container, check TCP connections to `dp-atlas.<suffix>:21000` and `dp-catalog.<suffix>:8585`, where `<suffix>` is `<zone>.c.<project>.internal`.
+With the catalogs running, use `bootstrap-demo.yml` on `main` with `install_analytics=true` and `install_airflow=true` to refresh the Spark runner and SSH wrapper. From the Spark container, check TCP connections to `dp-atlas.<suffix>:21000` and `dp-openmetadata.<suffix>:8585`, where `<suffix>` is `<zone>.c.<project>.internal`.
 
 Trigger a product DAG. Check that `dq.bronze`, `dq.silver`, and `dq.gold` pass. Check the gold task log for `dq scores not pushed`, the Atlas gold table for `dq_*` attributes, and the OpenMetadata gold table for a `Data quality:` line. Verify `dp_customer_profile`, `dp_network_usage`, `dp_billing_invoices`, and `dp_churn_risk` stay unpaused.
 

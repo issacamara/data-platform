@@ -70,7 +70,7 @@ resource "google_service_account_iam_member" "deploy_owner_repos" {
   member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository_owner_id/${var.github_owner_id}"
 }
 locals {
-  demo_vms = ["airflow", "catalog", "hive", "nifi", "ozone", "postgres", "ranger", "spark", "trino"]
+  demo_vms = ["airflow", "openmetadata", "hive", "nifi", "ozone", "postgres", "ranger", "spark", "trino"]
 }
 resource "google_project_iam_custom_role" "lifecycle" {
   role_id     = "dpDemoInstanceLifecycle"
