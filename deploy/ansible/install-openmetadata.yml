@@ -1,13 +1,14 @@
 ---
 - name: Install OpenMetadata and index the Trino marker
-  hosts: catalog
+  hosts: openmetadata
   gather_facts: false
   become: true
   vars:
-    keys: /srv/platform/catalog-keys
+    keys: /srv/platform/openmetadata-keys
     compose: /opt/platform
     api: http://127.0.0.1:8585/api/v1
-    admin_email: catalog-admin@open-metadata.org
+    admin_email: om-admin@open-metadata.org
+    demo_password: Admin1234567  # fixed demo login, same for every account
     marker: demo-trino.lakehouse.install.allowed
   tasks:
     - name: Create persistent private key directory
@@ -16,16 +17,7 @@
         state: directory
         mode: '0700'
 
-    - name: Seed the OpenMetadata admin password on new installs
-      when: lookup('ansible.builtin.env', 'DEMO_CATALOG_SECRETS') | length > 0
-      ansible.builtin.copy:
-        content: "{{ (lookup('ansible.builtin.env', 'DEMO_CATALOG_SECRETS') | from_json).OPENMETADATA_PASSWORD }}\n"
-        dest: "{{ keys }}/admin-password"
-        force: false
-        mode: '0600'
-      no_log: true
-
-    - name: Generate catalog credentials once on persistent disk
+    - name: Generate OpenMetadata credentials once on persistent disk
       ansible.builtin.shell: |
         set -eu
         umask 077
@@ -37,7 +29,6 @@
           fi
         }
         secret db-password -hex
-        secret admin-password -hex
         secret fernet -base64
         if [ ! -s private.der ]; then
           openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out private.pem.tmp
@@ -51,14 +42,14 @@
         chmod 0444 public.der private.der
       changed_when: false
 
-    - name: Load catalog credentials
+    - name: Load OpenMetadata credentials
       ansible.builtin.slurp:
         src: "{{ keys }}/{{ item }}"
-      loop: [db-password, admin-password, fernet]
+      loop: [db-password, fernet]
       register: credentials
       no_log: true
 
-    - name: Provision catalog DB and verify dedicated login
+    - name: Provision OpenMetadata DB and verify dedicated login
       delegate_to: postgres
       ansible.builtin.command:
         chdir: /opt/platform
@@ -88,9 +79,9 @@
       ansible.builtin.command: sysctl -p /etc/sysctl.d/99-openmetadata.conf
       changed_when: false
 
-    - name: Install catalog Compose and ingestion config
+    - name: Install OpenMetadata Compose and ingestion config
       ansible.builtin.copy:
-        src: "../compose/catalog/{{ item }}"
+        src: "../compose/openmetadata/{{ item }}"
         dest: "{{ compose }}/{{ item }}"
         mode: '0644'
       loop: [compose.yaml, trino.yaml]
@@ -107,7 +98,7 @@
         content: "{{ trino_cert.content | b64decode }}"
         mode: '0644'
 
-    - name: Configure catalog DB, search, auth and signing keys
+    - name: Configure OpenMetadata DB, search, auth and signing keys
       ansible.builtin.copy:
         dest: "{{ compose }}/server.env"
         mode: '0600'
@@ -128,11 +119,11 @@
           ELASTICSEARCH_HOST=search
           ELASTICSEARCH_PORT=9200
           ELASTICSEARCH_SCHEME=http
-          AUTHORIZER_ADMIN_PRINCIPALS=[catalog-admin]
+          AUTHORIZER_ADMIN_PRINCIPALS=[om-admin]
           AUTHENTICATION_ENABLE_SELF_SIGNUP=false
           RSA_PUBLIC_KEY_FILE_PATH=/keys/public.der
           RSA_PRIVATE_KEY_FILE_PATH=/keys/private.der
-          FERNET_KEY={{ credentials.results[2].content | b64decode | trim }}
+          FERNET_KEY={{ credentials.results[1].content | b64decode | trim }}
           PIPELINE_SERVICE_CLIENT_ENABLED=false
       no_log: true
 
@@ -141,7 +132,7 @@
         chdir: "{{ compose }}"
         cmd: docker compose up -d --wait --wait-timeout 300 search
 
-    - name: Run migrations before serving catalog traffic
+    - name: Run migrations before serving OpenMetadata traffic
       ansible.builtin.command:
         chdir: "{{ compose }}"
         cmd: "{{ item }}"
@@ -149,39 +140,50 @@
         - docker compose stop server
         - docker compose run --rm migrate
 
-    - name: Seed admin before server first boot
+    - name: Seed the demo accounts before server first boot
       ansible.builtin.command:
         chdir: "{{ compose }}"
-        argv: [docker, compose, run, --rm, migrate, ./bootstrap/openmetadata-ops.sh, create-user, --admin, --user, "{{ admin_email }}", --password, "{{ credentials.results[1].content | b64decode | trim }}"]
+        argv: "{{ ['docker', 'compose', 'run', '--rm', 'migrate', './bootstrap/openmetadata-ops.sh', 'create-user',
+                   '--user', item ~ '@open-metadata.org', '--password', demo_password]
+                  + (['--admin'] if item == 'om-admin' else []) }}"
+      loop: [om-admin, data-citizen, data-product-owner, data-governor]
       no_log: true
 
-    - name: Wait for catalog API health
+    - name: Wait for OpenMetadata API health
       ansible.builtin.command:
         chdir: "{{ compose }}"
         cmd: docker compose up -d --wait --wait-timeout 420 server
 
-    - name: Open short-lived catalog session
+    - name: Open short-lived OpenMetadata session
       ansible.builtin.uri:
         url: "{{ api }}/users/login"
         method: POST
         body_format: json
         body:
           email: "{{ admin_email }}"
-          password: "{{ credentials.results[1].content | b64decode | trim | b64encode }}"
+          password: "{{ demo_password | b64encode }}"
       register: login
+      no_log: true
+
+    - name: Give the demo accounts their roles and team
+      ansible.builtin.command:
+        argv: [python3, "-"]
+        stdin: "{{ lookup('file', '../compose/openmetadata/seed-users.py') }}"
+      environment:
+        OM_TOKEN: "{{ login.json.accessToken }}"
       no_log: true
 
     - name: Scan allowed Trino table using Ranger analyst login
       when: lookup('ansible.builtin.env', 'LIFECYCLE_ACTION') != 'start'
       ansible.builtin.command:
         chdir: "{{ compose }}"
-        cmd: docker compose run --rm -e CATALOG_TOKEN -e TRINO_PASSWORD ingest
+        cmd: docker compose run --rm -e OPENMETADATA_TOKEN -e TRINO_PASSWORD ingest
       environment:
-        CATALOG_TOKEN: "{{ login.json.accessToken }}"
+        OPENMETADATA_TOKEN: "{{ login.json.accessToken }}"
         TRINO_PASSWORD: Admin1234567
       no_log: true
 
-    - name: Verify exact table in catalog search including after restart
+    - name: Verify exact table in OpenMetadata search including after restart
       ansible.builtin.uri:
         url: "{{ api }}/search/query?q=fullyQualifiedName%3A%22{{ marker }}%22&index=table_search_index&size=10"
         headers:

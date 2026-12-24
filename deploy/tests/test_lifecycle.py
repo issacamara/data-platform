@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-ROLES = "postgres ozone hive spark ranger trino nifi catalog airflow".split()
+ROLES = "postgres ozone hive spark ranger trino nifi openmetadata airflow".split()
 GCLOUD = """#!/bin/bash
 set -eu
 if [[ $2 = firewall-rules ]]; then
@@ -32,7 +32,7 @@ if [[ $2 = snapshots ]]; then
   exit
 fi
 case "$3" in
-  list) [[ ${LEGACY:-no} = yes ]] || echo dp-catalog ;;
+  list) [[ ${LEGACY:-no} = yes ]] || echo dp-openmetadata ;;
   describe)
     if [[ $* = *accessConfigs* ]]; then
       echo 192.0.2.10
@@ -75,7 +75,7 @@ case "$2" in
     vars=$(cat "${@: -1}")
     echo "terraform apply$vars" >> "$TRACE"
     case "$vars" in
-      *vms_present=false*) printf '%s\\n' postgres ozone hive spark ranger trino nifi catalog airflow > "$ABSENT" ;;
+      *vms_present=false*) printf '%s\\n' postgres ozone hive spark ranger trino nifi openmetadata airflow > "$ABSENT" ;;
       *vms_present=true*) : > "$ABSENT" ;;
     esac ;;
   *) exit 9 ;;
@@ -97,7 +97,7 @@ esac
 class TestLifecycle(unittest.TestCase):
     def run_action(self, action, running="", fail="", legacy=False, absent=False, seed=(),
                    partial=(), snap_status="READY", ok=None):
-        roles = [r for r in ROLES if not (legacy and r == "catalog")]
+        roles = [r for r in ROLES if not (legacy and r == "openmetadata")]
         with tempfile.TemporaryDirectory() as tmp:
             stubs = {
                 "gcloud": GCLOUD,
@@ -140,10 +140,10 @@ class TestLifecycle(unittest.TestCase):
         self.assertEqual([s for s in steps if s.startswith("start-services ")], [
             "start-services postgres", "start-services ozone", "start-services hive",
             "start-services spark", "start-services ranger", "start-services trino",
-            "start-services nifi", "start-services catalog",
+            "start-services nifi", "start-services openmetadata",
             "start-services airflow",
         ])
-        self.assertLess(steps.index("start-services trino"), steps.index("start dp-catalog"))
+        self.assertLess(steps.index("start-services trino"), steps.index("start dp-openmetadata"))
         self.assertEqual(steps[-1], "start-services airflow")
         self.assertEqual(steps.count("start dp-airflow"), 1)
         self.assertIn("start dp-postgres", steps)
@@ -165,10 +165,10 @@ class TestLifecycle(unittest.TestCase):
             step for step in self.run_action("start") if not step.startswith("start dp-")
         ])
 
-    def test_legacy_start_without_catalog(self):
+    def test_legacy_start_without_openmetadata(self):
         steps = self.run_action("start", legacy=True)
-        self.assertNotIn("start dp-catalog", steps)
-        self.assertNotIn("start-services catalog", steps)
+        self.assertNotIn("start dp-openmetadata", steps)
+        self.assertNotIn("start-services openmetadata", steps)
         self.assertEqual(steps[-1], "start-services airflow")
 
     def test_start_restores_deleted_vms_from_the_newest_complete_set(self):
@@ -188,14 +188,14 @@ class TestLifecycle(unittest.TestCase):
     def test_legacy_restore_uses_the_eight_role_set(self):
         steps = self.run_action("start", legacy=True, absent=True, seed=("20260101t000000",))
         self.assertIn("terraform apply vms_present=true snapshot_stamp=20260101t000000", steps)
-        self.assertNotIn("start-services catalog", steps)
+        self.assertNotIn("start-services openmetadata", steps)
 
     def test_stop_order(self):
         steps = self.run_action("stop", running="all")
         self.assertEqual([s for s in steps if s.startswith("stop-services ")], [
-            f"stop-services {role}" for role in "airflow catalog nifi trino ranger spark hive ozone postgres".split()
+            f"stop-services {role}" for role in "airflow openmetadata nifi trino ranger spark hive ozone postgres".split()
         ])
-        self.assertLess(steps.index("stop dp-catalog"), steps.index("stop dp-postgres"))
+        self.assertLess(steps.index("stop dp-openmetadata"), steps.index("stop dp-postgres"))
         first_snapshot = min(i for i, s in enumerate(steps) if s.startswith("snapshot dp-"))
         self.assertLess(steps.index("stop dp-airflow"), first_snapshot)
 

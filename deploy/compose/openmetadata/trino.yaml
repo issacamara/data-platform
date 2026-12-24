@@ -26,4 +26,4 @@ workflowConfig:
     hostPort: http://server:8585/api
     authProvider: openmetadata
     securityConfig:
-      jwtToken: ${CATALOG_TOKEN}
+      jwtToken: ${OPENMETADATA_TOKEN}

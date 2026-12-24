@@ -74,7 +74,7 @@ resource "google_compute_disk" "data" {
   for_each = local.active
   name     = "dp-${each.key}-data"
   type     = "pd-balanced"
-  size     = each.key == "catalog" ? 80 : 30
+  size     = each.key == "openmetadata" ? 80 : 30
   snapshot = local.restore ? "dp-${each.key}-data-${var.snapshot_stamp}" : null
   lifecycle {
     ignore_changes = [snapshot] # only matters when the disk is created
@@ -112,11 +112,11 @@ resource "google_compute_instance" "vm" {
 locals {
   paths = {
     ssh      = { from = ["airflow"], to = ["host"], port = "22" }
-    postgres = { from = ["airflow", "hive", "ranger", "catalog"], to = ["postgres"], port = "5432" }
+    postgres = { from = ["airflow", "hive", "ranger", "openmetadata"], to = ["postgres"], port = "5432" }
     s3       = { from = ["spark", "trino", "hive", "airflow"], to = ["ozone"], port = "9878" }
     catalog  = { from = ["spark", "trino"], to = ["hive"], port = "9083" }
     policy   = { from = ["trino"], to = ["ranger"], port = "6080" }
-    query    = { from = ["airflow", "catalog"], to = ["trino"], port = "8443" }
+    query    = { from = ["airflow", "openmetadata"], to = ["trino"], port = "8443" }
   }
 }
 resource "google_compute_firewall" "internal" {
@@ -151,7 +151,7 @@ resource "google_compute_firewall" "iap" {
   }
 }
 resource "google_compute_firewall" "iap_browser" {
-  for_each      = { ozone = "8090", catalog = "8585" }
+  for_each      = { ozone = "8090", openmetadata = "8585" }
   name          = "dp-iap-${each.key}-ui"
   network       = google_compute_network.demo.id
   source_ranges = ["35.235.240.0/20"]
@@ -161,12 +161,12 @@ resource "google_compute_firewall" "iap_browser" {
     ports    = [each.value]
   }
 }
-resource "google_compute_firewall" "catalog_internal" {
-  name          = "dp-catalog-internal"
+resource "google_compute_firewall" "openmetadata_internal" {
+  name          = "dp-openmetadata-internal"
   description   = "Allow the demo subnet to reach OpenMetadata"
   network       = google_compute_network.demo.id
   source_ranges = [google_compute_subnetwork.demo.ip_cidr_range]
-  target_tags   = ["dp-catalog"]
+  target_tags   = ["dp-openmetadata"]
   allow {
     protocol = "tcp"
     ports    = ["8585"]

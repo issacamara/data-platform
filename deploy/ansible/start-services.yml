@@ -9,7 +9,7 @@
   vars:
     first_service:
       ozone: scm
-      catalog: search
+      openmetadata: search
     # Keep SSH stdin detached for probes that only need container output.
     command_checks:
       postgres:
@@ -21,7 +21,7 @@
           --aws-sigv4 aws:amz:us-east-1:s3 --user hadoop:ozone-smoke http://127.0.0.1:9878/warehouse
       spark:
         - docker compose exec -T --interactive=false spark /opt/spark/bin/spark-submit --version
-      catalog:
+      openmetadata:
         - docker compose exec -T --interactive=false server wget -q --spider http://localhost:8586/healthcheck
     api_urls:
       ranger: http://127.0.0.1:6080/login.jsp
@@ -72,7 +72,7 @@
       changed_when: dependency_start.stderr is search('Started')
 
     - name: Wait for OpenSearch to become healthy
-      when: inventory_hostname == 'catalog'
+      when: inventory_hostname == 'openmetadata'
       ansible.builtin.command:
         argv: [docker, compose, ps, --format, '{{ "{{.Health}}" }}', search]
       register: search_health

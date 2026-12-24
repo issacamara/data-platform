@@ -121,6 +121,6 @@ fi
 if [[ ${INSTALL_AIRFLOW:-false} == true ]]; then
   timeout --kill-after=15s 30m ansible-playbook deploy/ansible/install-airflow.yml "${limit[@]}"
 fi
-if [[ ${INSTALL_CATALOG:-false} == true ]]; then
-  timeout --kill-after=15s 35m ansible-playbook deploy/ansible/install-catalog.yml "${limit[@]}"
+if [[ ${INSTALL_OPENMETADATA:-false} == true ]]; then
+  timeout --kill-after=15s 35m ansible-playbook deploy/ansible/install-openmetadata.yml "${limit[@]}"
 fi

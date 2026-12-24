@@ -2,8 +2,8 @@ x-server: &server
   image: docker.getcollate.io/openmetadata/server:2.1.1@sha256:ea4869d6f36129ede1d33f2090c011bd436181718d70e8bbc061c075dd61d0bc
   env_file: server.env
   volumes:
-    - /srv/platform/catalog-keys/public.der:/keys/public.der:ro
-    - /srv/platform/catalog-keys/private.der:/keys/private.der:ro
+    - /srv/platform/openmetadata-keys/public.der:/keys/public.der:ro
+    - /srv/platform/openmetadata-keys/private.der:/keys/private.der:ro
 
 services:
   search:
