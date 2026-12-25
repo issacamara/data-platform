@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ROLES = "postgres ozone hive spark ranger trino nifi openmetadata airflow".split()
 GCLOUD = """#!/bin/bash
 set -eu
+if [[ $1 = auth ]]; then echo token; exit; fi
 if [[ $2 = firewall-rules ]]; then
   [[ $3 = create || $3 = delete ]]
   exit
@@ -109,6 +110,7 @@ class TestLifecycle(unittest.TestCase):
                 "ssh-keygen": "#!/bin/bash\nexit 0\n",
                 "curl": "#!/bin/bash\necho 192.0.2.20\n",
                 "sleep": "#!/bin/bash\nexit 0\n",
+                "docker": "#!/bin/bash\nexit 0\n",
                 "timeout": '#!/bin/bash\necho "${4##*/}" >> "$TRACE"\n',
             }
             for name, body in stubs.items():

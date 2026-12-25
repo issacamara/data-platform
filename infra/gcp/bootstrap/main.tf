@@ -128,6 +128,23 @@ resource "google_artifact_registry_repository_iam_member" "product_writer" {
   member     = "serviceAccount:${google_service_account.product.email}"
 }
 
+# Platform images. The deploy runner pushes each one once, as the bootstrap account, and hands the VMs its token to pull.
+resource "google_artifact_registry_repository" "platform" {
+  repository_id = "platform"
+  location      = "europe-west1"
+  format        = "DOCKER"
+  docker_config {
+    immutable_tags = true
+  }
+  depends_on = [google_project_service.artifactregistry]
+}
+resource "google_artifact_registry_repository_iam_member" "platform_writer" {
+  repository = google_artifact_registry_repository.platform.name
+  location   = google_artifact_registry_repository.platform.location
+  role       = "roles/artifactregistry.writer"
+  member     = "serviceAccount:${google_service_account.bootstrap.email}"
+}
+
 resource "google_project_iam_custom_role" "destroyer" {
   role_id     = "demoTerraformDestroyer"
   title       = "Demo Terraform Destroyer"

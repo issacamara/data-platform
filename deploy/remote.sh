@@ -26,6 +26,15 @@ if [[ "$operation" == install ]]; then
   if [[ ${INSTALL_NIFI:-false} == true ]]; then
     : "${DEMO_NIFI_SECRETS:?}"
   fi
+  images=()
+  if [[ ${INSTALL_ANALYTICS:-false} == true ]]; then images+=(hive spark); fi
+  if [[ ${INSTALL_ACCESS:-false} == true ]]; then images+=(ranger); fi
+  if (( ${#images[@]} )); then
+    export IMAGE_REGISTRY="${TF_VAR_region:?}-docker.pkg.dev/$TF_VAR_project/platform" IMAGE_REGISTRY_TOKEN
+    IMAGE_REGISTRY_TOKEN=$(gcloud auth print-access-token --quiet)
+    printf '::add-mask::%s\n' "$IMAGE_REGISTRY_TOKEN"
+    bash deploy/build-images.sh --push "${images[@]}"
+  fi
 fi
 umask 077
 ssh_dir=$(mktemp -d "$RUNNER_TEMP/demo-ssh.XXXXXX")

@@ -79,6 +79,7 @@ jobs:
         env:
           TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
           TF_VAR_project: ${{ vars.GCP_PROJECT }}
+          TF_VAR_region: ${{ vars.GCP_REGION }}
           TF_VAR_zone: ${{ vars.GCP_ZONE }}
           INSTALL_CORE: ${{ inputs.install_core }}
           INSTALL_OZONE: ${{ inputs.install_ozone }}

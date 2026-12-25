@@ -4,23 +4,7 @@ Use a GitHub-hosted Ubuntu runner, one Compute Engine VM per server role, and Do
 
 ## 1. Define nine hosts
 
-Save as `infra/gcp/hosts.tf`. These demo sizes assume one job at a time. The 30 GiB data disk on each host holds Docker images and volumes. Increase catalog disk or memory if its backing services need more during cold start.
-
-```hcl
-locals {
-  hosts = {
-    postgres = "e2-small"
-    ozone    = "e2-standard-2"
-    hive     = "e2-medium"
-    spark    = "e2-standard-2"
-    ranger   = "e2-medium"
-    trino    = "e2-standard-2"
-    nifi     = "e2-medium"
-    openmetadata  = "e2-standard-4"
-    airflow  = "e2-medium"
-  }
-}
-```
+[`infra/gcp/hosts.tf`](infra/gcp/hosts.tf) lists the hosts and their machine types. These demo sizes assume one job at a time. Each host has a 30 GiB data disk for Docker images and volumes, and OpenMetadata has 80 GiB.
 
 ## 2. Prepare GitHub and the runner
 
@@ -93,153 +77,15 @@ chmod 600 ~/.ssh/demo
 export TF_VAR_public_key="$(ssh-keygen -y -f ~/.ssh/demo)"
 ```
 
-Record exact image tags and resolved digests before deployment. For custom images, include the drivers in CI. Example for a completed Spark Dockerfile and an authenticated GHCR build job:
+### Platform images
 
-```bash
-docker buildx build --platform linux/amd64 --push \
-  --tag "ghcr.io/issacamara/data-platform-spark:${GITHUB_SHA}" images/spark
-docker buildx imagetools inspect "ghcr.io/issacamara/data-platform-spark:${GITHUB_SHA}"
-```
+Hive, Spark and Ranger run images built from [`images/`](images/). On `deploy`, [`deploy/build-images.sh`](deploy/build-images.sh) builds each one on the runner and pushes it to the `platform` Artifact Registry repository. The tag is the SHA-256 of the Dockerfile, so an unchanged image is built only once. The VMs pull with the runner's short-lived token and keep no registry credentials.
+
+Apply [`infra/gcp/bootstrap`](infra/gcp/bootstrap/main.tf) with owner credentials before the first `deploy` that uses this. It creates the repository and lets the bootstrap account push to it.
 
 ## 3. Provision GCP with Terraform
 
-Save as `infra/gcp/main.tf`. The persistent disk uses a fixed device name so bootstrap can identify it safely. Airflow doubles as the SSH jump host. Internal firewall rules identify source and destination VMs by network tag.
-
-```hcl
-terraform {
-  required_version = ">= 1.6, < 2.0"
-  required_providers {
-    google = { source = "hashicorp/google", version = "~> 7.0" }
-  }
-  backend "gcs" {
-    prefix = "platform/demo"
-  }
-}
-variable "project"    { type = string }
-variable "region"     { type = string }
-variable "zone"       { type = string }
-variable "image"      { type = string }
-variable "public_key" { type = string }
-variable "vms_present" {
-  type        = bool
-  default     = true
-  description = "false deletes every VM and its disks. Snapshot them first (deploy/lifecycle.sh stop)."
-}
-variable "snapshot_stamp" {
-  type        = string
-  default     = ""
-  description = "Create the VMs and disks from the dp-ROLE-boot/data-STAMP snapshots instead of the base image"
-  validation {
-    condition     = can(regex("^[a-z0-9]{0,20}$", var.snapshot_stamp))
-    error_message = "snapshot_stamp must be lowercase letters and digits."
-  }
-}
-locals {
-  active  = var.vms_present ? local.hosts : {}
-  restore = var.snapshot_stamp != ""
-}
-
-provider "google" {
-  project = var.project
-  region  = var.region
-  zone    = var.zone
-}
-resource "google_compute_network" "demo" {
-  name                    = "dp-demo"
-  auto_create_subnetworks = false
-}
-resource "google_compute_subnetwork" "demo" {
-  name          = "dp-demo"
-  network       = google_compute_network.demo.id
-  ip_cidr_range = "10.42.0.0/24"
-}
-resource "google_compute_router" "demo" {
-  name    = "dp-demo"
-  network = google_compute_network.demo.id
-}
-resource "google_compute_router_nat" "demo" {
-  name                               = "dp-egress"
-  router                             = google_compute_router.demo.name
-  nat_ip_allocate_option             = "AUTO_ONLY"
-  source_subnetwork_ip_ranges_to_nat = "LIST_OF_SUBNETWORKS"
-  subnetwork {
-    name                    = google_compute_subnetwork.demo.id
-    source_ip_ranges_to_nat = ["ALL_IP_RANGES"]
-  }
-}
-resource "google_compute_address" "private" {
-  for_each     = local.hosts
-  name         = "dp-${each.key}"
-  address_type = "INTERNAL"
-  subnetwork   = google_compute_subnetwork.demo.id
-}
-resource "google_compute_disk" "data" {
-  for_each = local.active
-  name     = "dp-${each.key}-data"
-  type     = "pd-balanced"
-  size     = each.key == "openmetadata" ? 80 : 30
-  snapshot = local.restore ? "dp-${each.key}-data-${var.snapshot_stamp}" : null
-  lifecycle {
-    ignore_changes = [snapshot] # only matters when the disk is created
-  }
-}
-resource "google_compute_instance" "vm" {
-  for_each     = local.active
-  name         = "dp-${each.key}"
-  machine_type = each.value
-  tags         = ["dp-host", "dp-${each.key}"]
-  metadata     = { ssh-keys = "deploy:${var.public_key}", block-project-ssh-keys = "TRUE" }
-  boot_disk {
-    initialize_params {
-      image    = local.restore ? null : var.image
-      snapshot = local.restore ? "dp-${each.key}-boot-${var.snapshot_stamp}" : null
-      size     = 20
-    }
-  }
-  lifecycle {
-    ignore_changes = [boot_disk] # the source only matters at creation; never replace a running VM for it
-  }
-  attached_disk {
-    source      = google_compute_disk.data[each.key].id
-    device_name = "platform-data"
-  }
-  network_interface {
-    subnetwork = google_compute_subnetwork.demo.id
-    network_ip = google_compute_address.private[each.key].address
-    dynamic "access_config" {
-      for_each = each.key == "airflow" ? [1] : []
-      content {}
-    }
-  }
-}
-locals {
-  paths = {
-    ssh      = { from = ["airflow"], to = ["host"], port = "22" }
-    postgres = { from = ["airflow", "hive", "ranger", "openmetadata"], to = ["postgres"], port = "5432" }
-    s3       = { from = ["spark", "trino", "hive", "airflow"], to = ["ozone"], port = "9878" }
-    catalog  = { from = ["spark", "trino"], to = ["hive"], port = "9083" }
-    policy   = { from = ["trino"], to = ["ranger"], port = "6080" }
-    query    = { from = ["airflow", "openmetadata"], to = ["trino"], port = "8443" }
-  }
-}
-resource "google_compute_firewall" "internal" {
-  for_each    = local.paths
-  name        = "dp-${each.key}"
-  network     = google_compute_network.demo.id
-  source_tags = [for s in each.value.from : "dp-${s}"]
-  target_tags = [for s in each.value.to : "dp-${s}"]
-  allow {
-    protocol = "tcp"
-    ports    = [each.value.port]
-  }
-}
-output "private_ips" {
-  value = { for k, v in google_compute_address.private : k => v.address }
-}
-output "jump_ip" {
-  value = google_compute_instance.vm["airflow"].network_interface[0].access_config[0].nat_ip
-}
-```
+[`infra/gcp/main.tf`](infra/gcp/main.tf) defines the network, disks, VMs and firewall rules. The persistent disk uses a fixed device name so bootstrap can identify it safely. Airflow doubles as the SSH jump host. Internal firewall rules identify source and destination VMs by network tag.
 
 Once the Terraform configuration and provider lockfile are on `main`, dispatch the GitHub Actions workflow to create the plan. The `demo` environment requires reviewer approval for both runs. Open the plan run summary and verify the resource changes before dispatching the apply with that run's ID. The workflow encrypts the saved plan with the `TF_PLAN_PASSPHRASE` Secret Manager secret and retains it for one day.
 
@@ -334,7 +180,7 @@ After PostgreSQL and Ozone pass their checks, set the [Spark catalog credentials
 gh workflow run bootstrap-demo.yml --ref main -f install_analytics=true
 ```
 
-The [analytics playbook](deploy/ansible/install-analytics.yml) builds the [Hive 4.0.0 image](images/hive/Dockerfile) and [Spark 3.5.5 image](images/spark/Dockerfile) on their respective VMs from digest-pinned bases and checksum-verified JARs. Hive 4.0.0 provides the Thrift methods used by Spark's Iceberg client. Hive uses the existing `metastore` role and password in the dedicated `metastore_iceberg` database. The playbook initializes the schema only when PostgreSQL reports an empty database and checks the installed schema before starting Hive.
+The [analytics playbook](deploy/ansible/install-analytics.yml) deploys the [Hive 4.0.0](images/hive/Dockerfile) and [Spark 3.5.5](images/spark/Dockerfile) [platform images](#platform-images), built from digest-pinned bases and checksum-verified JARs. Hive 4.0.0 provides the Thrift methods used by Spark's Iceberg client. Hive uses the existing `metastore` role and password in the dedicated `metastore_iceberg` database. The playbook initializes the schema only when PostgreSQL reports an empty database and checks the installed schema before starting Hive.
 
 Spark uses Iceberg 1.8.1, the Hive Metastore catalog and Ozone S3 storage. The smoke check creates `lakehouse.install.allowed` with marker `42` and `lakehouse.install.restricted` with marker `7`. It reads both through Spark SQL, restarts the Spark container, then verifies both markers again in a new session.
 
@@ -346,7 +192,7 @@ After Hive and Spark pass their checks, dispatch the access-control install thro
 gh workflow run bootstrap-demo.yml --ref main -f install_access=true
 ```
 
-The [access playbook](deploy/ansible/install-access.yml) builds Ranger Admin 2.6.0 from the checksum-verified Apache distribution and deploys digest-pinned Trino 484. Ranger uses the existing PostgreSQL `ranger` database. The `DEMO_ACCESS_PASSWORDS` secret holds with `ranger_admin`, `ranger_tagsync`, `ranger_usersync`, `ranger_keyadmin`, `analyst` and `trino_shared_secret` keys.
+The [access playbook](deploy/ansible/install-access.yml) deploys the [Ranger Admin 2.6.0](images/ranger/Dockerfile) platform image, built from the checksum-verified Apache distribution, and digest-pinned Trino 484. Ranger uses the existing PostgreSQL `ranger` database. The `DEMO_ACCESS_PASSWORDS` secret holds JSON with `ranger_admin`, `ranger_tagsync`, `ranger_usersync`, `ranger_keyadmin`, `analyst` and `trino_shared_secret` keys.
 
 Ranger registers `lakehouse-trino` and lets the analyst execute queries and select from `lakehouse.install.allowed`. A separate policy explicitly denies selection from `lakehouse.install.restricted`. Trino publishes HTTPS on port 8443 and uses the Hive catalog and Ozone warehouse. The smoke test expects marker `42` through authenticated Trino SQL and an explicit access denial on the restricted table.
 
@@ -441,21 +287,6 @@ terraform -chdir=infra/gcp import google_compute_firewall.openmetadata_internal 
 With the catalog running, use `bootstrap-demo.yml` on `main` with `install_analytics=true` and `install_airflow=true` to refresh the Spark runner and SSH wrapper. From the Spark container, check a TCP connection to `dp-openmetadata.<suffix>:8585`, where `<suffix>` is `<zone>.c.<project>.internal`.
 
 Trigger a product DAG. Check that `dq.bronze`, `dq.silver`, and `dq.gold` pass. Check the gold task log for `dq scores not pushed`, and the OpenMetadata gold table for a `Data quality:` line. Verify `dp_customer_profile`, `dp_network_usage`, `dp_billing_invoices`, and `dp_churn_risk` stay unpaused.
-
-### Data product quality jobs with Atlas
-
-Set the `DEMO_CATALOG_SECRETS` JSON Secret Manager secret with `CATALOG_USER`, `CATALOG_PASSWORD`, `OPENMETADATA_USER`, and `OPENMETADATA_PASSWORD`. Use the active Atlas and OpenMetadata logins. For the existing OpenMetadata demo admin, use `om-admin@open-metadata.org` and `Admin1234567`. Spark stores these credentials in its root-only `/opt/platform/.env`.
-
-If `dp-openmetadata-internal` was created by hand, import it once into the initialized demo Terraform state before applying any plan that adds the rule. Use the same project, state bucket, and input variables as the demo Terraform workflow.
-
-```bash
-terraform -chdir=infra/gcp import google_compute_firewall.openmetadata_internal \
-  "projects/${TF_VAR_project}/global/firewalls/dp-openmetadata-internal"
-```
-
-With the catalogs running, use `bootstrap-demo.yml` on `main` with `install_analytics=true` and `install_airflow=true` to refresh the Spark runner and SSH wrapper. From the Spark container, check TCP connections to `dp-atlas.<suffix>:21000` and `dp-openmetadata.<suffix>:8585`, where `<suffix>` is `<zone>.c.<project>.internal`.
-
-Trigger a product DAG. Check that `dq.bronze`, `dq.silver`, and `dq.gold` pass. Check the gold task log for `dq scores not pushed`, the Atlas gold table for `dq_*` attributes, and the OpenMetadata gold table for a `Data quality:` line. Verify `dp_customer_profile`, `dp_network_usage`, `dp_billing_invoices`, and `dp_churn_risk` stay unpaused.
 
 ## 6. Deploy, stop, start and destroy
 
