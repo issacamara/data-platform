@@ -9,6 +9,7 @@ RUN apt-get update \
 RUN printf 'no-resolv\nserver=127.0.0.11\n' > /etc/dnsmasq.d/demo.conf \
     && printf '{"bip":"172.17.0.1/16","dns":["172.17.0.1"]}\n' > /etc/docker/daemon.json
 COPY id.pub /root/.ssh/authorized_keys
-VOLUME /var/lib/docker
+# Image layers cannot be unpacked on the outer container's own overlay filesystem.
+VOLUME /var/lib/docker /var/lib/containerd
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]
