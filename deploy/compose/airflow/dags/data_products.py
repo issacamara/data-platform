@@ -1,5 +1,6 @@
 """One DAG per data product, from the registry entries `dpctl deploy` writes (data-product-kit deploy contract, point 4)."""
 import json
+import logging
 import os
 from datetime import datetime
 
@@ -7,6 +8,8 @@ import boto3
 from airflow.providers.ssh.operators.ssh import SSHOperator
 from airflow.sdk import DAG
 from botocore.config import Config
+
+log = logging.getLogger(__name__)
 
 
 def registry():
@@ -17,12 +20,12 @@ def registry():
     try:
         for page in pages:
             for item in page.get("Contents", []):
-                yield json.loads(client.get_object(Bucket=bucket, Key=item["Key"])["Body"].read())
+                yield item["Key"], client.get_object(Bucket=bucket, Key=item["Key"])["Body"].read()
     except client.exceptions.NoSuchBucket:
         return  # no product deployed yet
 
 
-for product in registry():
+def build(product):
     with DAG(
         f"dp_{product['id'].replace('-', '_')}",
         start_date=datetime(2026, 1, 1),
@@ -30,6 +33,7 @@ for product in registry():
         catchup=False,
         max_active_runs=1,
         tags=["data-product", product["id"]],
+        auto_register=False,  # a DAG that fails halfway must not load without its remaining jobs
     ) as dag:
         previous = None
         for job in product["jobs"]:
@@ -43,4 +47,13 @@ for product in registry():
             if previous:
                 previous >> task
             previous = task
-    globals()[dag.dag_id] = dag
+    return dag
+
+
+for key, body in registry():
+    try:
+        product_dag = build(json.loads(body))
+    except Exception:  # one bad entry must not take down the other products
+        log.exception("Skipped invalid registry entry %s", key)
+        continue
+    globals()[product_dag.dag_id] = product_dag

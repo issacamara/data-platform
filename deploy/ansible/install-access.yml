@@ -109,7 +109,6 @@
           {{ ranger_startup.stdout | default('') }}
 
     - name: Register Trino and install the analyst policies
-      when: lookup('ansible.builtin.env', 'LIFECYCLE_ACTION') != 'start'
       ansible.builtin.command:
         argv:
           - python3
@@ -126,7 +125,6 @@
       no_log: true
 
     - name: Require analyst policy registration to succeed
-      when: lookup('ansible.builtin.env', 'LIFECYCLE_ACTION') != 'start'
       ansible.builtin.assert:
         that: ranger_policy_seed.rc | default(-1) == 0
         fail_msg: >-
@@ -143,11 +141,6 @@
     demo_dns_suffix: "{{ lookup('ansible.builtin.env', 'TF_VAR_zone') }}.c.{{ lookup('ansible.builtin.env', 'TF_VAR_project') }}.internal"
     access_passwords: "{{ lookup('ansible.builtin.env', 'DEMO_ACCESS_PASSWORDS') | from_json | combine({'ranger_admin': 'Admin1234567', 'analyst': 'Admin1234567'}) }}" # fixed demo logins
     trino_image: trinodb/trino@sha256:53ae4217c7cf8447d620ac5d84c3d1f5b1f60677d1fd369ee5b6572fb08bceae # 484 amd64
-    trino_smoke_command: >-
-      timeout --kill-after=5s 60s docker compose exec -T trino sh -ec
-      'IFS= read -r TRINO_PASSWORD; export TRINO_PASSWORD; exec trino
-      --server https://localhost:8443 --truststore-path /etc/trino/server.crt
-      --user analyst --password --output-format TSV --execute "$1"' sh
   tasks:
     - name: Install certificate and password file tools
       ansible.builtin.apt:
@@ -196,20 +189,12 @@
         mode: '0444'
       no_log: true
 
-    - name: Generate and retain the demo HTTPS key pair
-      ansible.builtin.shell: |
-        set -eu
-        umask 077
-        openssl req -x509 -newkey rsa:3072 -nodes -days 90 -subj '/CN=dp-trino' \
-          -addext "subjectAltName=DNS:localhost,DNS:dp-trino,DNS:dp-trino.$DNS_SUFFIX" \
-          -keyout server.key -out server.crt
-        cat server.key server.crt > server.pem
-        chmod 0444 server.pem server.crt
-      args:
+    - name: Create or renew the demo HTTPS key pair
+      ansible.builtin.script:
+        cmd: ../compose/trino/ensure-cert.sh dp-trino.{{ demo_dns_suffix }}
         chdir: /opt/platform/tls
-        creates: /opt/platform/tls/server.pem
-      environment:
-        DNS_SUFFIX: "{{ demo_dns_suffix }}"
+      register: trino_cert
+      changed_when: trino_cert.stdout is search('Created Trino certificate')
 
     - name: Build the analyst bcrypt password file
       ansible.builtin.command:
@@ -237,27 +222,7 @@
         port: 8443
         timeout: 150
 
-    - name: Verify the analyst reads marker 42 through Trino
-      ansible.builtin.command:
-        cmd: '{{ trino_smoke_command }} "SELECT marker FROM lakehouse.install.allowed"'
-        chdir: /opt/platform
-        stdin: "{{ access_passwords.analyst }}"
-      register: trino_allowed
-      until: trino_allowed.rc == 0 and trino_allowed.stdout | trim == '42'
-      retries: 6
-      delay: 5
-      changed_when: false
-      no_log: true
-
-    - name: Verify Ranger explicitly denies the restricted table
-      ansible.builtin.command:
-        cmd: '{{ trino_smoke_command }} "SELECT marker FROM lakehouse.install.restricted"'
-        chdir: /opt/platform
-        stdin: "{{ access_passwords.analyst }}"
-      register: trino_restricted
-      failed_when: >-
-        trino_restricted.rc == 0
-        or not ((trino_restricted.stdout ~ '\n' ~ trino_restricted.stderr)
-          is search('Access Denied: Cannot select.*\\brestricted\\b'))
-      changed_when: false
-      no_log: true
+    - name: Verify both access decisions
+      ansible.builtin.import_tasks: tasks/check-trino-access.yml
+      vars:
+        analyst_password: "{{ access_passwords.analyst }}"

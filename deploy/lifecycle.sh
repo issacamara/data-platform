@@ -162,6 +162,20 @@ restore_vms() {
   sed -i.bak 's/ ABSENT$/ RUNNING/' "$work_dir/vms"
 }
 
+# A deleted VM that has snapshots holds real data. Deploy would rebuild it empty, and later stops would prune the snapshots.
+require_no_snapshot_loss() {
+  local lost
+  if [[ ${FRESH:-false} == true ]]; then return 0; fi
+  read_vm_statuses > "$work_dir/vms"
+  snapshot_table > "$work_dir/snapshots"
+  lost=$(awk 'NR == FNR {if ($2 == "ABSENT") gone[$1] = 1; next} {split($1, part, "-"); if (part[2] in gone) print part[2]}' \
+    "$work_dir/vms" "$work_dir/snapshots" | sort -u | tr '\n' ' ')
+  if [[ -n "$lost" ]]; then
+    printf 'Snapshots exist for deleted VMs: %s\nRun start to restore them, or deploy with fresh=true to begin with empty disks.\n' "$lost" >&2
+    return 1
+  fi
+}
+
 if [[ "$action" == destroy ]]; then
   with_credentials "${DESTROY_CREDENTIALS:?}" destroy
   exit 0
@@ -171,6 +185,7 @@ fi
 if [[ "$action" == deploy ]]; then
   : "${DEMO_DATABASE_PASSWORDS:?}" "${DEMO_ACCESS_PASSWORDS:?}"
   : "${DEMO_NIFI_SECRETS:?}" "${DEMO_CATALOG_SECRETS:?}"
+  with_credentials "$PROVISION_CREDENTIALS" require_no_snapshot_loss
   with_credentials "$PROVISION_CREDENTIALS" provision
 fi
 
@@ -260,8 +275,6 @@ elif [[ "$action" == start ]]; then
     start_services "$role"
   done
 else
-  export LIFECYCLE_ACTION=deploy
-
   stage() {
     local install=$1 dependencies=$2 hosts
     shift 2

@@ -55,7 +55,7 @@
       ansible.builtin.copy:
         dest: /etc/docker/daemon.json
         content: |
-          {"data-root":"/srv/platform/docker"}
+          {"data-root":"/srv/platform/docker","log-driver":"json-file","log-opts":{"max-size":"10m","max-file":"3"}}
         mode: '0644'
 
     - name: Require the data mount when Docker starts

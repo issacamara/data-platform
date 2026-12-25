@@ -174,7 +174,6 @@
       no_log: true
 
     - name: Scan allowed Trino table using Ranger analyst login
-      when: lookup('ansible.builtin.env', 'LIFECYCLE_ACTION') != 'start'
       ansible.builtin.command:
         chdir: "{{ compose }}"
         cmd: docker compose run --rm -e OPENMETADATA_TOKEN -e TRINO_PASSWORD ingest

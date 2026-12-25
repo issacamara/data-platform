@@ -6,7 +6,6 @@
   vars:
     nifi_image: apache/nifi@sha256:bc4f695c6ae29c51b68062a16463fb4f6c93ccac8609e774d5097af0be034672 # 2.13.0
     nifi_secrets: "{{ lookup('ansible.builtin.env', 'DEMO_NIFI_SECRETS') | from_json | combine({'admin_password': 'Admin1234567'}) }}" # fixed demo login
-    lifecycle_action: "{{ lookup('ansible.builtin.env', 'LIFECYCLE_ACTION') }}"
     smoke_marker: "nifi-smoke-{{ lookup('ansible.builtin.env', 'GITHUB_RUN_ID') }}-{{ lookup('ansible.builtin.env', 'GITHUB_RUN_ATTEMPT') }}"
   tasks:
     - name: Validate NiFi secrets
@@ -88,7 +87,6 @@
         fail_msg: "NiFi login did not work (HTTP {{ nifi_login.status | default(-1) }}). {{ nifi_startup.stdout | default('') }}"
 
     - name: Run a GenerateFlowFile to PutFile flow
-      when: lifecycle_action != 'start'
       ansible.builtin.command: python3 /opt/platform/smoke-flow.py {{ smoke_marker }}
       args:
         stdin: "{{ nifi_secrets.admin_password }}"
@@ -98,25 +96,9 @@
       no_log: true
 
     - name: Require the NiFi flow to run
-      when: lifecycle_action != 'start'
       ansible.builtin.assert:
         that: nifi_flow.rc | default(1) == 0
         fail_msg: "NiFi flow setup failed: {{ nifi_flow.stdout | default('') }} {{ nifi_flow.stderr | default('') }}"
-
-- name: Verify the NiFi flow wrote its record
-  hosts: nifi
-  gather_facts: false
-  become: true
-  vars:
-    lifecycle_action: "{{ lookup('ansible.builtin.env', 'LIFECYCLE_ACTION') }}"
-    published_marker: "nifi-smoke-{{ lookup('ansible.builtin.env', 'GITHUB_RUN_ID') }}-{{ lookup('ansible.builtin.env', 'GITHUB_RUN_ATTEMPT') }}"
-    smoke_marker: "{{ retained_marker.content | b64decode | trim if lifecycle_action == 'start' else published_marker }}"
-  tasks:
-    - name: Read the marker recorded by the last deployment
-      when: lifecycle_action == 'start'
-      ansible.builtin.slurp:
-        src: /opt/platform/lifecycle-nifi-marker
-      register: retained_marker
 
     - name: Search the NiFi output directory until the marker appears
       ansible.builtin.command:
@@ -135,7 +117,6 @@
         fail_msg: "Marker {{ smoke_marker }} not found in the NiFi output directory."
 
     - name: Record the verified marker for future starts
-      when: lifecycle_action == 'deploy'
       ansible.builtin.copy:
         dest: /opt/platform/lifecycle-nifi-marker
         content: "{{ smoke_marker }}\n"
