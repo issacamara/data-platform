@@ -1,0 +1,45 @@
+name: Platform playbooks smoke test
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/platform-smoke.yml
+      - deploy/ansible/**
+      - deploy/build-images.sh
+      - deploy/compose/**
+      - deploy/tests/host/**
+      - deploy/tests/platform-smoke.sh
+      - images/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platform-smoke-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: smoke (${{ matrix.stack }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - stack: access
+            hosts: postgres ozone hive spark ranger trino
+            playbooks: core ozone analytics access
+          - stack: airflow
+            hosts: postgres ozone hive spark airflow
+            playbooks: core ozone analytics airflow
+          - stack: nifi
+            hosts: nifi
+            playbooks: nifi
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install, stop and start the services with the real playbooks
+        env:
+          HOSTS: ${{ matrix.hosts }}
+          PLAYBOOKS: ${{ matrix.playbooks }}
+        run: bash deploy/tests/platform-smoke.sh

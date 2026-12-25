@@ -1,11 +1,11 @@
 ---
-- name: Build the Hive and Spark runtime images
+- name: Pull the Hive and Spark images
   hosts: hive:spark
   gather_facts: false
   become: true
   vars:
     dockerfile: "../../images/{{ inventory_hostname }}/Dockerfile"
-    image_tag: "data-platform/{{ inventory_hostname }}:{{ lookup('ansible.builtin.file', dockerfile) | hash('sha256') }}"
+    image: "{{ lookup('ansible.builtin.env', 'IMAGE_REGISTRY') }}/{{ inventory_hostname }}:{{ lookup('ansible.builtin.file', dockerfile, rstrip=False) | hash('sha256') }}"
     catalog_secrets: "{{ lookup('ansible.builtin.env', 'DEMO_CATALOG_SECRETS') | from_json }}"
     catalog_env: [OPENMETADATA_USER, OPENMETADATA_PASSWORD]
   tasks:
@@ -26,29 +26,13 @@
         group: root
         mode: '0700'
 
-    - name: Check for a previously built runtime image
-      ansible.builtin.command: "docker image inspect {{ image_tag }}"
-      register: runtime_image
-      changed_when: false
-      failed_when: runtime_image.rc not in [0, 1]
-
-    - name: Install Docker Buildx for checksum-verified image builds
-      when: runtime_image.rc != 0
-      ansible.builtin.apt:
-        name: docker-buildx
-        update_cache: true
-        cache_valid_time: 3600
-
-    - name: Build the runtime image from pinned inputs
-      when: runtime_image.rc != 0
-      ansible.builtin.command:
-        cmd: "timeout --kill-after=10s 12m docker buildx build --load --progress=plain --tag {{ image_tag }} -"
-        stdin: "{{ lookup('ansible.builtin.file', dockerfile) }}"
+    - name: Get the runtime image
+      ansible.builtin.import_tasks: tasks/pull-image.yml
 
     - name: Configure the role image
       ansible.builtin.copy:
         content: |
-          {{ inventory_hostname | upper }}_IMAGE={{ image_tag }}
+          {{ inventory_hostname | upper }}_IMAGE={{ image }}
           {% if inventory_hostname == 'spark' %}
           {% for key in catalog_env %}
           {{ key }}={{ catalog_secrets[key] | to_json | replace('$', '$$') }}

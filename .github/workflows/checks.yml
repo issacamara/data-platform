@@ -1,0 +1,44 @@
+name: Checks
+
+# No path filter: main requires these jobs, and a required job that never starts blocks the merge.
+on: pull_request
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.10.2"
+          terraform_wrapper: false
+      - name: Shell scripts
+        run: git ls-files -z '*.sh' | xargs -0 shellcheck --external-sources --severity=warning
+      - name: Workflows
+        run: pipx run --spec actionlint-py==1.7.12.25 actionlint
+      - name: Playbooks
+        run: pipx run --spec ansible-lint==26.11.1 ansible-lint --offline deploy/ansible
+      - name: Terraform
+        run: |
+          terraform fmt -check -recursive infra
+          for module in infra/gcp infra/gcp/bootstrap; do
+            terraform -chdir="$module" init -backend=false -input=false
+            terraform -chdir="$module" validate
+          done
+
+  lifecycle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 deploy/tests/test_lifecycle.py
+      - run: python3 deploy/tests/test_data_products.py
+      - run: python3 deploy/tests/test_ensure_cert.py

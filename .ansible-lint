@@ -1,0 +1,4 @@
+profile: basic
+skip_list:
+  - yaml[line-length]
+  - command-instead-of-module  # curl signs S3 requests, which the uri module cannot do

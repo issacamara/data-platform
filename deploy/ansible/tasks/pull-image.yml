@@ -1,0 +1,21 @@
+---
+# Needs image. deploy/build-images.sh pushed it. The runner's short-lived token is not kept on the VM.
+- name: Check for the pinned image
+  ansible.builtin.command: "docker image inspect {{ image }}"
+  register: image_check
+  changed_when: false
+  failed_when: image_check.rc not in [0, 1]
+
+- name: Pull the pinned image
+  when: image_check.rc != 0
+  ansible.builtin.shell: |
+    set -eu
+    config=$(mktemp -d)
+    trap 'rm -rf "$config"' EXIT
+    docker --config "$config" login --username oauth2accesstoken --password-stdin "https://${IMAGE%%/*}"
+    timeout --kill-after=10s 600s docker --config "$config" pull --quiet "$IMAGE"
+  args:
+    stdin: "{{ lookup('ansible.builtin.env', 'IMAGE_REGISTRY_TOKEN') }}"
+  environment:
+    IMAGE: "{{ image }}"
+  changed_when: true

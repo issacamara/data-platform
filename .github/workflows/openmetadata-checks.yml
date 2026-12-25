@@ -1,31 +1,13 @@
-name: OpenMetadata and lifecycle checks
+name: OpenMetadata checks
 on:
   pull_request:
     paths:
       - 'deploy/**'
-      - 'infra/gcp/**'
-      - '.github/workflows/openmetadata-lifecycle-checks.yml'
+      - '.github/workflows/openmetadata-checks.yml'
 permissions:
   contents: read
 
 jobs:
-  lifecycle:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - run: python3 deploy/tests/test_lifecycle.py
-      - run: python3 deploy/tests/test_data_products.py
-      - run: python3 deploy/tests/test_ensure_cert.py
-      - run: ansible-playbook --syntax-check -i 'postgres,ozone,hive,spark,ranger,trino,nifi,openmetadata,airflow,' deploy/ansible/*.yml
-
-  warehouse:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - run: sudo mkdir -p /opt/platform
-      - run: ansible-playbook -i 'ozone,' -c local deploy/ansible/install-ozone.yml
-
   openmetadata:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
