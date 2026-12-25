@@ -71,6 +71,7 @@ Products created before this split use `dp-github-deploy`, which no longer admit
 |---|---|---|---|
 | `trino-dq` | Trino `analyst` password | `DEMO_ACCESS_PASSWORDS` | `analyst` |
 | `ranger-publisher` | Ranger `admin` password | `DEMO_ACCESS_PASSWORDS` | `ranger_admin` |
+| `airflow-api` | Airflow `admin` password | `DEMO_ACCESS_PASSWORDS` | `airflow_admin` |
 | `nifi-api` | NiFi `admin` password | `DEMO_NIFI_SECRETS` | `admin_password` |
 | `DEMO_OZONE_SECRETS` | Ozone S3 key pair | `DEMO_OZONE_SECRETS` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` |
 | `openmetadata-publisher` | OpenMetadata bot JWT | `DEMO_PRODUCT_SECRETS` | `openmetadata_jwt` |
@@ -380,6 +381,7 @@ The Secret Manager secrets hold the same password (set 2026-12-06), so these als
 |---|---|---|
 | Postgres roles `admin`, `metastore`, `ranger`, `airflow` | `Admin1234567` | `DEMO_DATABASE_PASSWORDS`, key of the same name |
 | Ranger service users `keyadmin`, `tagsync`, `usersync` | `Admin1234567` | `DEMO_ACCESS_PASSWORDS`, keys `ranger_keyadmin`, `ranger_tagsync`, `ranger_usersync` |
+| Airflow `admin` | `Admin1234567` | `DEMO_ACCESS_PASSWORDS`, key `airflow_admin` (added by hand, read only by data products) |
 | Trino internal shared secret | `Admin1234567` | `DEMO_ACCESS_PASSWORDS`, key `trino_shared_secret` |
 | NiFi sensitive properties key | `Admin1234567` | `DEMO_NIFI_SECRETS`, key `sensitive_props_key` |
 
