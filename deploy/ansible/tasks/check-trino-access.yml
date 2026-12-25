@@ -1,0 +1,34 @@
+---
+# Needs analyst_password. Reading marker 42 also proves Hive and Ozone serve the table.
+- name: Check the analyst's access through Trino and Ranger
+  vars:
+    trino_smoke_command: >-
+      timeout --kill-after=5s 60s docker compose exec -T trino sh -ec
+      'IFS= read -r TRINO_PASSWORD; export TRINO_PASSWORD; exec trino
+      --server https://localhost:8443 --truststore-path /etc/trino/server.crt
+      --user analyst --password --output-format TSV --execute "$1"' sh
+  block:
+    - name: Verify the analyst reads marker 42 through Trino
+      ansible.builtin.command:
+        cmd: '{{ trino_smoke_command }} "SELECT marker FROM lakehouse.install.allowed"'
+        chdir: /opt/platform
+        stdin: "{{ analyst_password }}"
+      register: trino_allowed
+      until: trino_allowed.rc == 0 and trino_allowed.stdout | trim == '42'
+      retries: 6
+      delay: 5
+      changed_when: false
+      no_log: true
+
+    - name: Verify Ranger explicitly denies the restricted table
+      ansible.builtin.command:
+        cmd: '{{ trino_smoke_command }} "SELECT marker FROM lakehouse.install.restricted"'
+        chdir: /opt/platform
+        stdin: "{{ analyst_password }}"
+      register: trino_restricted
+      failed_when: >-
+        trino_restricted.rc == 0
+        or not ((trino_restricted.stdout ~ '\n' ~ trino_restricted.stderr)
+          is search('Access Denied: Cannot select.*\\brestricted\\b'))
+      changed_when: false
+      no_log: true

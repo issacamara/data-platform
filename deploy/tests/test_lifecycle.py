@@ -76,7 +76,7 @@ case "$2" in
     echo "terraform apply$vars" >> "$TRACE"
     case "$vars" in
       *vms_present=false*) printf '%s\\n' postgres ozone hive spark ranger trino nifi openmetadata airflow > "$ABSENT" ;;
-      *vms_present=true*) : > "$ABSENT" ;;
+      *) : > "$ABSENT" ;;
     esac ;;
   *) exit 9 ;;
 esac
@@ -89,6 +89,7 @@ case "$1" in
     echo "start-services ${hosts//:/ }" >> "$TRACE"
     [[ ${hosts//:/ } != "$FAIL_STAGE" ]] ;;
   deploy/ansible/stop-services.yml) echo "stop-services $hosts" >> "$TRACE" ;;
+  deploy/ansible/bootstrap.yml) ;;
   *) exit 9 ;;
 esac
 """
@@ -96,7 +97,7 @@ esac
 
 class TestLifecycle(unittest.TestCase):
     def run_action(self, action, running="", fail="", legacy=False, absent=False, seed=(),
-                   partial=(), snap_status="READY", ok=None):
+                   partial=(), snap_status="READY", ok=None, fresh=False):
         roles = [r for r in ROLES if not (legacy and r == "openmetadata")]
         with tempfile.TemporaryDirectory() as tmp:
             stubs = {
@@ -108,6 +109,7 @@ class TestLifecycle(unittest.TestCase):
                 "ssh-keygen": "#!/bin/bash\nexit 0\n",
                 "curl": "#!/bin/bash\necho 192.0.2.20\n",
                 "sleep": "#!/bin/bash\nexit 0\n",
+                "timeout": '#!/bin/bash\necho "${4##*/}" >> "$TRACE"\n',
             }
             for name, body in stubs.items():
                 path = Path(tmp, name)
@@ -115,7 +117,8 @@ class TestLifecycle(unittest.TestCase):
                 path.chmod(0o755)
             trace = Path(tmp, "trace")
             trace.touch()
-            Path(tmp, "absent").write_text("".join(f"{r}\n" for r in roles) if absent else "")
+            gone = roles if absent is True else absent or ()
+            Path(tmp, "absent").write_text("".join(f"{r}\n" for r in gone))
             # A seeded set holds a boot and data snapshot per role; a partial one only the boot snapshots.
             lines = [f"dp-{r}-{k}-{s} READY {s}" for s in seed for r in roles for k in ("boot", "data")]
             lines += [f"dp-{r}-boot-{s} READY {s}" for s in partial for r in roles]
@@ -123,13 +126,14 @@ class TestLifecycle(unittest.TestCase):
             env = dict.fromkeys(
                 "TF_STATE_BUCKET TF_VAR_project TF_VAR_zone TF_VAR_region TF_VAR_image SSH_PRIVATE_KEY "
                 "LIFECYCLE_CREDENTIALS BOOTSTRAP_CREDENTIALS PROVISION_CREDENTIALS "
+                "DEMO_DATABASE_PASSWORDS DEMO_ACCESS_PASSWORDS DEMO_NIFI_SECRETS DEMO_CATALOG_SECRETS "
                 "GITHUB_RUN_ID GITHUB_RUN_ATTEMPT".split(),
                 "test",
             )
             env.update(PATH=tmp + ":" + os.environ["PATH"], RUNNER_TEMP=tmp, TRACE=str(trace),
                        RUNNING=running, FAIL_STAGE=fail, LEGACY="yes" if legacy else "no",
                        ABSENT=str(Path(tmp, "absent")), SNAPSHOTS=str(Path(tmp, "snapshots")),
-                       SNAP_STATUS=snap_status)
+                       SNAP_STATUS=snap_status, FRESH=str(fresh).lower())
             result = subprocess.run(["/bin/bash", "deploy/lifecycle.sh", action], cwd=ROOT, env=env)
             self.assertEqual(result.returncode == 0, ok if ok is not None else not fail)
             return trace.read_text().splitlines()
@@ -232,6 +236,20 @@ class TestLifecycle(unittest.TestCase):
 
     def test_stop_when_everything_is_already_deleted(self):
         self.assertEqual(self.run_action("stop", absent=True, seed=("20260101t000000",)), [])
+
+    def test_deploy_refuses_to_replace_snapshotted_vms(self):
+        for absent in (True, ("postgres",)):
+            self.assertEqual(self.run_action("deploy", absent=absent, seed=("20260101t000000",), ok=False), [])
+
+    def test_deploy_runs_when_no_data_is_at_risk(self):
+        for case in ({"absent": True}, {"absent": True, "seed": ("20260101t000000",), "fresh": True},
+                     {"running": "all", "seed": ("20260101t000000",)},
+                     # Adding a service to a stack whose snapshots predate it.
+                     {"running": "all", "absent": ("openmetadata",), "seed": ("20260101t000000",), "legacy": True}):
+            with self.subTest(case):
+                steps = self.run_action("deploy", **case)
+                self.assertEqual(steps[0], "terraform apply")
+                self.assertEqual(steps[-1], "install-airflow.yml")
 
     def test_partial_legacy_stop(self):
         steps = self.run_action("stop", running="ozone", legacy=True)

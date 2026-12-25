@@ -33,7 +33,7 @@ provider "google" {
 }
 
 # Admits any repo of the owner on main. Access comes only from each service account's
-# roles/iam.workloadIdentityUser binding; data products add theirs outside this repo.
+# roles/iam.workloadIdentityUser binding; data products use google_service_account.product.
 resource "google_iam_workload_identity_pool" "github" {
   workload_identity_pool_id = "dp-github"
   display_name              = "Data platform GitHub Actions"
@@ -62,10 +62,15 @@ resource "google_service_account_iam_member" "deploy_github" {
   role               = "roles/iam.workloadIdentityUser"
   member             = "principal://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/subject/${var.deploy_subject}"
 }
-# PoC: every repo of the owner (on main, per the provider condition) acts as the deploy account,
+# Data product identity: publishes products, with no SSH key, Terraform state or VM control.
+resource "google_service_account" "product" {
+  account_id   = "dp-github-product"
+  display_name = "Data product releases"
+}
+# PoC: every repo of the owner (on main, per the provider condition) acts as the product account,
 # so new data products need no per-repo binding. shortcut: broad, narrow to a repo-name prefix before real use.
-resource "google_service_account_iam_member" "deploy_owner_repos" {
-  service_account_id = google_service_account.deploy.name
+resource "google_service_account_iam_member" "product_owner_repos" {
+  service_account_id = google_service_account.product.name
   role               = "roles/iam.workloadIdentityUser"
   member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository_owner_id/${var.github_owner_id}"
 }
@@ -87,15 +92,25 @@ resource "google_project_iam_member" "lifecycle" {
     expression  = "resource.type == 'compute.googleapis.com/Instance' && resource.name in [${join(", ", [for v in local.demo_vms : "\"projects/${var.project}/zones/europe-west1-b/instances/dp-${v}\""])}]"
   }
 }
+# lifecycle.sh lists the demo VMs as the deploy account.
+resource "google_project_iam_member" "deploy_viewer" {
+  project = var.project
+  role    = "roles/compute.viewer"
+  member  = "serviceAccount:${google_service_account.deploy.email}"
+}
+moved {
+  from = google_project_iam_member.deploy_iap["roles/compute.viewer"]
+  to   = google_project_iam_member.deploy_viewer
+}
 # A data product's release workflow opens IAP tunnels to the demo VMs.
-resource "google_project_iam_member" "deploy_iap" {
+resource "google_project_iam_member" "product_iap" {
   for_each = toset(["roles/iap.tunnelResourceAccessor", "roles/compute.viewer"])
   project  = var.project
   role     = each.value
-  member   = "serviceAccount:${google_service_account.deploy.email}"
+  member   = "serviceAccount:${google_service_account.product.email}"
 }
 
-# Docker registry for data product images; the release workflow pushes here as dp-github-deploy.
+# Docker registry for data product images; the release workflow pushes here as dp-github-product.
 resource "google_project_service" "artifactregistry" {
   service            = "artifactregistry.googleapis.com"
   disable_on_destroy = false
@@ -106,11 +121,11 @@ resource "google_artifact_registry_repository" "data_products" {
   format        = "DOCKER"
   depends_on    = [google_project_service.artifactregistry]
 }
-resource "google_artifact_registry_repository_iam_member" "deploy_writer" {
+resource "google_artifact_registry_repository_iam_member" "product_writer" {
   repository = google_artifact_registry_repository.data_products.name
   location   = google_artifact_registry_repository.data_products.location
   role       = "roles/artifactregistry.writer"
-  member     = "serviceAccount:${google_service_account.deploy.email}"
+  member     = "serviceAccount:${google_service_account.product.email}"
 }
 
 resource "google_project_iam_custom_role" "destroyer" {
@@ -197,20 +212,20 @@ resource "google_storage_bucket_iam_member" "state_others" {
 # never by Terraform, so they stay out of state. Needs secretmanager.googleapis.com enabled.
 locals {
   secret_readers = {
-    SSH_PRIVATE_KEY         = ["provision", "bootstrap", "destroyer", "deploy"]
+    SSH_PRIVATE_KEY         = ["provision", "bootstrap", "destroyer"]
     TF_PLAN_PASSPHRASE      = ["provision"]
     DEMO_DATABASE_PASSWORDS = ["bootstrap"]
-    DEMO_ACCESS_PASSWORDS   = ["bootstrap", "deploy"]
-    DEMO_NIFI_SECRETS       = ["bootstrap", "deploy"]
+    DEMO_ACCESS_PASSWORDS   = ["bootstrap", "product"]
+    DEMO_NIFI_SECRETS       = ["bootstrap", "product"]
     DEMO_CATALOG_SECRETS    = ["bootstrap"]
-    DEMO_OZONE_SECRETS      = ["bootstrap", "deploy"]
-    DEMO_PRODUCT_SECRETS    = ["bootstrap", "deploy"]
+    DEMO_OZONE_SECRETS      = ["bootstrap", "product"]
+    DEMO_PRODUCT_SECRETS    = ["bootstrap", "product"]
   }
   secret_accounts = {
     provision = google_service_account.provision.email
     bootstrap = google_service_account.bootstrap.email
     destroyer = google_service_account.destroyer.email
-    deploy    = google_service_account.deploy.email
+    product   = google_service_account.product.email
   }
   # Keys are static names so for_each works before the accounts exist.
   secret_grants = merge([

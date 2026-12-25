@@ -61,12 +61,17 @@ Apply `infra/gcp/bootstrap` with owner credentials before the next workflow run,
 
 ### Data product access
 
-Data product repos run as `dp-github-deploy`. It can read only the four secrets below. Every repo of the GitHub owner can impersonate it (`deploy_owner_repos` in `infra/gcp/bootstrap`), so new products need no per-repo step. Only `main` can authenticate, not pull requests. PoC only: that includes any repo of the owner, and the account can also manage the demo VMs.
+Data product repos run as `dp-github-product`. It can read only the four secrets below, open IAP tunnels, view Compute Engine resources and push images to the `data-products` registry. It cannot read `SSH_PRIVATE_KEY` or the Terraform state, or start and stop VMs. Every repo of the GitHub owner can impersonate it (`product_owner_repos` in `infra/gcp/bootstrap`), so new products need no per-repo step. Only `main` can authenticate, not pull requests.
+
+Products reach Airflow through its REST API over an IAP tunnel to port 8080 on `dp-airflow`, not over SSH.
+
+Products created before this split use `dp-github-deploy`, which no longer admits them once the bootstrap module is applied. Before applying it, move each product's CI off SSH. After applying it, set `GCP_SERVICE_ACCOUNT` in the product's `demo` environment to `dp-github-product@PROJECT.iam.gserviceaccount.com`.
 
 | Product ref | Needs | Secret | Key |
 |---|---|---|---|
 | `trino-dq` | Trino `analyst` password | `DEMO_ACCESS_PASSWORDS` | `analyst` |
 | `ranger-publisher` | Ranger `admin` password | `DEMO_ACCESS_PASSWORDS` | `ranger_admin` |
+| `airflow-api` | Airflow `admin` password | `DEMO_ACCESS_PASSWORDS` | `airflow_admin` |
 | `nifi-api` | NiFi `admin` password | `DEMO_NIFI_SECRETS` | `admin_password` |
 | `DEMO_OZONE_SECRETS` | Ozone S3 key pair | `DEMO_OZONE_SECRETS` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` |
 | `openmetadata-publisher` | OpenMetadata bot JWT | `DEMO_PRODUCT_SECRETS` | `openmetadata_jwt` |
@@ -376,6 +381,7 @@ The Secret Manager secrets hold the same password (set 2026-12-06), so these als
 |---|---|---|
 | Postgres roles `admin`, `metastore`, `ranger`, `airflow` | `Admin1234567` | `DEMO_DATABASE_PASSWORDS`, key of the same name |
 | Ranger service users `keyadmin`, `tagsync`, `usersync` | `Admin1234567` | `DEMO_ACCESS_PASSWORDS`, keys `ranger_keyadmin`, `ranger_tagsync`, `ranger_usersync` |
+| Airflow `admin` | `Admin1234567` | `DEMO_ACCESS_PASSWORDS`, key `airflow_admin` (added by hand, read only by data products) |
 | Trino internal shared secret | `Admin1234567` | `DEMO_ACCESS_PASSWORDS`, key `trino_shared_secret` |
 | NiFi sensitive properties key | `Admin1234567` | `DEMO_NIFI_SECRETS`, key `sensitive_props_key` |
 
@@ -420,7 +426,7 @@ A stack that still has a `dp-catalog` VM cannot be upgraded in place: the new VM
 
 Back up this directory alongside PostgreSQL. It holds the DB login, JWT signing keys, and Fernet encryption key.
 
-The installer migrates a dedicated PostgreSQL database, starts OpenMetadata against private OpenSearch, and runs a one-shot Trino metadata scan with the existing Ranger analyst login. It checks search for `demo-trino.lakehouse.install.allowed`. Redeploy to refresh metadata. Start checks the persisted index before releasing Airflow.
+The installer migrates a dedicated PostgreSQL database, starts OpenMetadata against private OpenSearch, and runs a one-shot Trino metadata scan with the existing Ranger analyst login. It checks search for `demo-trino.lakehouse.install.allowed`. Redeploy to refresh metadata. Start checks that the server and search are healthy before releasing Airflow.
 ### Data product quality jobs
 
 Set the `DEMO_CATALOG_SECRETS` JSON Secret Manager secret with `OPENMETADATA_USER` and `OPENMETADATA_PASSWORD`. Use the active OpenMetadata login. For the existing OpenMetadata demo admin, use `om-admin@open-metadata.org` and `Admin1234567`. Spark stores these credentials in its root-only `/opt/platform/.env`.
@@ -471,9 +477,9 @@ gh workflow run platform.yml --ref main -f action=start
 gh workflow run platform.yml --ref main -f action=destroy
 ```
 
-Dispatch one operation per milestone and wait for it to succeed before dispatching the next. `deploy` applies Terraform, starts any stopped VMs, bootstraps Docker, and installs and verifies the services in dependency order. `stop` stops the Compose services in reverse order, then stops the VMs with Airflow last so it can serve as the SSH jump host. It then snapshots the boot and data disk of every VM and waits until all snapshots are `READY`. Only then does Terraform delete the VMs and their disks (`vms_present=false`). If a snapshot fails or is not `READY` after 20 minutes, nothing is deleted. `start` recreates the VMs and disks from the newest complete snapshot set (`snapshot_stamp`) before it boots anything. Snapshots are named `dp-ROLE-boot-STAMP` and `dp-ROLE-data-STAMP` and carry the labels `dp_demo=true` and `dp_set=STAMP`. Each stop keeps the two newest complete sets and deletes the rest. `deploy` after a `stop` builds new VMs from the base image and ignores the snapshots, so use `start` to resume. On resume, the jump host boots first. Each VM stage waits for its service checks before the next stage. Trino precedes catalog ingestion. Airflow scheduler starts last. Stop pauses enabled DAGs, waits for dispatched tasks to drain, then shuts down consumers before providers. Start restores DAGs paused by stop. A failed check halts later stages. Retry the same action after fixing the fault. While stopped, only the snapshots, the reserved internal addresses and the network stay billable. Restored disks load lazily from the snapshots, so the first reads after a start are slow.
+Dispatch one operation per milestone and wait for it to succeed before dispatching the next. `deploy` applies Terraform, starts any stopped VMs, bootstraps Docker, and installs and verifies the services in dependency order. `stop` stops the Compose services in reverse order, then stops the VMs with Airflow last so it can serve as the SSH jump host. It then snapshots the boot and data disk of every VM and waits until all snapshots are `READY`. Only then does Terraform delete the VMs and their disks (`vms_present=false`). If a snapshot fails or is not `READY` after 20 minutes, nothing is deleted. `start` recreates the VMs and disks from the newest complete snapshot set (`snapshot_stamp`) before it boots anything. Snapshots are named `dp-ROLE-boot-STAMP` and `dp-ROLE-data-STAMP` and carry the labels `dp_demo=true` and `dp_set=STAMP`. Each stop keeps the two newest complete sets and deletes the rest. `deploy` refuses to run when a deleted VM still has snapshots, because it would rebuild that VM empty and later stops would prune the snapshots. Use `start` to resume, or pass `-f fresh=true` to begin with empty disks. The guard covers this workflow only, not `terraform-demo.yml`. On resume, the jump host boots first. Each VM stage waits for its service checks before the next stage. Trino precedes catalog ingestion. Airflow scheduler starts last. Stop pauses enabled DAGs, waits for dispatched tasks to drain, then shuts down consumers before providers. Start restores DAGs paused by stop. A failed check halts later stages. Retry the same action after fixing the fault. While stopped, only the snapshots, the reserved internal addresses and the network stay billable. Restored disks load lazily from the snapshots, so the first reads after a start are slow.
 
-A successful `start` verifies Spark and Trino can read marker `42`, Ranger explicitly denies the restricted table, NiFi's output directory still contains the record recorded by deploy. `destroy` permanently deletes the managed demo infrastructure, the disk data and every `dp_demo` snapshot. It removes leftover runner SSH rules before deleting the VPC and checks that Terraform state is empty. The state bucket is kept for future deployments.
+A successful `start` verifies Spark and Trino can read marker `42`, Ranger explicitly denies the restricted table, and NiFi's output directory still contains the record recorded by deploy. It also renews Trino's certificate when it is within 30 days of expiry. `destroy` permanently deletes the managed demo infrastructure, the disk data and every `dp_demo` snapshot. It removes leftover runner SSH rules before deleting the VPC and checks that Terraform state is empty. The state bucket is kept for future deployments.
 
 ## Opening the apps from Cloud Shell
 
@@ -481,6 +487,6 @@ The VMs have no public access. In Cloud Shell, clone this repo once and add `bas
 
 ### Trust model
 
-The `github` provider in pool `dp-github` admits any repo of GitHub owner `7272287` running on `main`. It grants no access by itself. A repo can use a service account only if that account has a `roles/iam.workloadIdentityUser` binding for the repo's immutable subject. This repo binds the `demo` environment subject of data-platform on `dp-github-deploy`; each data product adds its own binding outside this repo. `dp-github-deploy` also holds `roles/iap.tunnelResourceAccessor` and `roles/compute.viewer` so release workflows can open IAP tunnels to the demo VMs. The provider, pool and deploy identity are defined in [infra/gcp/bootstrap](infra/gcp/bootstrap/main.tf).
+The `github` provider in pool `dp-github` admits any repo of GitHub owner `7272287` running on `main`. It grants no access by itself. A repo can use a service account only if that account has a `roles/iam.workloadIdentityUser` binding for the repo's immutable subject. This repo binds the `demo` environment subject of data-platform on `dp-github-deploy`; data products use the separate `dp-github-product` account, described in [Data product access](#data-product-access). The provider, pool and identities are defined in [infra/gcp/bootstrap](infra/gcp/bootstrap/main.tf).
 
 To create the destroy identity from code, apply [infra/gcp/bootstrap](infra/gcp/bootstrap/main.tf) once with owner credentials, passing `project`, `state_bucket` and `workload_identity_member`. `imports.tf` there adopts the existing identities on the first apply, so read the plan before applying. Its state lives in the state bucket under `platform/bootstrap`, so initialise with `terraform init -backend-config="bucket=<state bucket>"`. Then set `GCP_DESTROY_SERVICE_ACCOUNT` to its `destroy_service_account` output.

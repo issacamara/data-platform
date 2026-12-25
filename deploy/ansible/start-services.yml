@@ -81,10 +81,22 @@
       delay: 5
       changed_when: false
 
+    - name: Renew the Trino certificate before it expires
+      when: inventory_hostname == 'trino'
+      ansible.builtin.script:
+        cmd: "../compose/trino/ensure-cert.sh dp-trino.{{ lookup('ansible.builtin.env', 'TF_VAR_zone') }}.c.{{ lookup('ansible.builtin.env', 'TF_VAR_project') }}.internal"
+        chdir: /opt/platform/tls
+      register: trino_cert
+      changed_when: trino_cert.stdout | default('') is search('Created Trino certificate')
+
     - name: Start existing containers
       ansible.builtin.command: timeout 120s docker compose start
       register: compose_start
       changed_when: compose_start.stderr is search('Started')
+
+    - name: Load the renewed Trino certificate
+      when: inventory_hostname == 'trino' and trino_cert is changed
+      ansible.builtin.command: docker compose restart trino
 
     - name: Wait for the Hive Metastore listener
       when: inventory_hostname == 'hive'
@@ -125,6 +137,33 @@
       until: running.rc == 0 and configured.stdout_lines | difference(running.stdout_lines) | length == 0
       retries: 6
       delay: 5
+      changed_when: false
+
+    - name: Verify Spark reads both Iceberg markers
+      when: inventory_hostname == 'spark'
+      ansible.builtin.command: >-
+        timeout --kill-after=10s 150s docker compose exec -T --interactive=false spark
+        /opt/spark/bin/spark-submit /opt/spark/jobs/smoke_iceberg.py
+      register: spark_markers
+      until: spark_markers.rc == 0 and 'markers=42:7' in spark_markers.stdout_lines
+      retries: 3
+      delay: 10
+      changed_when: false
+
+    - name: Verify Trino and Ranger access decisions
+      when: inventory_hostname == 'trino'
+      ansible.builtin.import_tasks: tasks/check-trino-access.yml
+      vars:
+        analyst_password: Admin1234567  # fixed demo login, as in install-access.yml
+
+    - name: Verify NiFi kept the record from the last deployment
+      when: inventory_hostname == 'nifi'
+      ansible.builtin.shell: >-
+        test -s lifecycle-nifi-marker &&
+        docker compose exec -T --interactive=false nifi
+        grep -rqF -- "$(cat lifecycle-nifi-marker)" /opt/nifi/nifi-current/state/smoke-out
+      args:
+        chdir: /opt/platform
       changed_when: false
 
     - name: Resume DAGs paused by platform shutdown
