@@ -176,6 +176,31 @@ require_no_snapshot_loss() {
   fi
 }
 
+# OpenMetadata-only stacks: the catalog, its database and the SSH jump host.
+om_pattern='^(postgres|openmetadata|airflow)$'
+other_vms() { awk -v om="$om_pattern" '$1 !~ om && $2 != "ABSENT" {print $1}' "$work_dir/vms"; }
+other_snapshots() {
+  local table
+  table=$(snapshot_table)
+  awk -v om="$om_pattern" 'NF {split($1, part, "-"); if (part[2] !~ om) print part[2]}' <<<"$table" | sort -u
+}
+only_openmetadata() {
+  roles=(postgres openmetadata airflow)
+  export OPENMETADATA_ONLY=true TF_VAR_only_hosts='["postgres","openmetadata","airflow"]'
+}
+
+# Narrowing a full stack would delete its other VMs, and the next stop would prune their snapshots.
+require_no_other_hosts() {
+  local others
+  read_vm_statuses > "$work_dir/vms"
+  others=$(other_vms)
+  if [[ ${FRESH:-false} != true ]]; then others+=$(other_snapshots); fi
+  if [[ -n "$others" ]]; then
+    printf 'An OpenMetadata-only deploy would drop other hosts: %s\nDestroy the demo first.\n' "$(tr '\n' ' ' <<<"$others")" >&2
+    return 1
+  fi
+}
+
 if [[ "$action" == destroy ]]; then
   with_credentials "${DESTROY_CREDENTIALS:?}" destroy
   exit 0
@@ -185,6 +210,10 @@ fi
 if [[ "$action" == deploy ]]; then
   : "${DEMO_DATABASE_PASSWORDS:?}" "${DEMO_ACCESS_PASSWORDS:?}"
   : "${DEMO_NIFI_SECRETS:?}" "${DEMO_CATALOG_SECRETS:?}"
+  if [[ ${OPENMETADATA_ONLY:-false} == true ]]; then
+    with_credentials "$PROVISION_CREDENTIALS" require_no_other_hosts
+    only_openmetadata
+  fi
   with_credentials "$PROVISION_CREDENTIALS" require_no_snapshot_loss
   with_credentials "$PROVISION_CREDENTIALS" provision
 fi
@@ -199,9 +228,21 @@ if [[ "$action" != deploy ]]; then
     roles=(postgres ozone hive spark ranger trino nifi airflow)
   fi
 fi
-expected=$(( ${#roles[@]} * 2 ))
 # The provisioner identity can tell a deleted VM from an unreachable one.
 with_credentials "$PROVISION_CREDENTIALS" read_vm_statuses > "$work_dir/vms"
+
+# Stop and start recognise an OpenMetadata-only stack from what exists.
+if [[ "$action" != deploy ]]; then
+  OPENMETADATA_ONLY=false
+  others=$(other_vms)$(with_credentials "$PROVISION_CREDENTIALS" other_snapshots)
+  if [[ -z "$others" ]] && { grep -Eq '^openmetadata (RUNNING|TERMINATED)$' "$work_dir/vms" ||
+    grep -q '^dp-openmetadata-boot-' <<<"$snapshots"; }; then
+    only_openmetadata
+    awk -v om="$om_pattern" '$1 ~ om' "$work_dir/vms" > "$work_dir/om-vms"
+    mv "$work_dir/om-vms" "$work_dir/vms"
+  fi
+fi
+expected=$(( ${#roles[@]} * 2 ))
 
 boot_vms() {
   local role stopped=()
@@ -272,6 +313,8 @@ elif [[ "$action" == start ]]; then
   with_credentials "$BOOTSTRAP_CREDENTIALS" bash deploy/remote.sh wait-for-ssh airflow
   start_services postgres
   for role in "${roles[@]:1}"; do
+    # Without Airflow installed, its host is only the SSH jump host.
+    if [[ $OPENMETADATA_ONLY == true && $role == airflow ]]; then continue; fi
     start_services "$role"
   done
 else
@@ -286,6 +329,10 @@ else
 
   stage JUMP_ONLY '' airflow
   stage INSTALL_CORE '' postgres
+  if [[ ${OPENMETADATA_ONLY:-false} == true ]]; then
+    stage INSTALL_OPENMETADATA '' openmetadata
+    exit 0
+  fi
   stage INSTALL_OZONE '' ozone
   stage INSTALL_ANALYTICS '' hive
   stage INSTALL_ANALYTICS '' spark

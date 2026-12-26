@@ -10,6 +10,8 @@
     admin_email: om-admin@open-metadata.org
     demo_password: Admin1234567  # fixed demo login, same for every account
     marker: demo-trino.lakehouse.install.allowed
+    # An OpenMetadata-only stack has no Trino to scan, so its catalog starts empty.
+    trino_scan: "{{ lookup('ansible.builtin.env', 'OPENMETADATA_ONLY') != 'true' }}"
   tasks:
     - name: Create persistent private key directory
       ansible.builtin.file:
@@ -87,12 +89,14 @@
       loop: [compose.yaml, trino.yaml]
 
     - name: Read public Trino TLS certificate
+      when: trino_scan | bool
       delegate_to: trino
       ansible.builtin.slurp:
         src: /opt/platform/tls/server.crt
       register: trino_cert
 
     - name: Trust Trino certificate for metadata scan
+      when: trino_scan | bool
       ansible.builtin.copy:
         dest: "{{ compose }}/trino.crt"
         content: "{{ trino_cert.content | b64decode }}"
@@ -174,6 +178,7 @@
       no_log: true
 
     - name: Scan allowed Trino table using Ranger analyst login
+      when: trino_scan | bool
       ansible.builtin.command:
         chdir: "{{ compose }}"
         cmd: docker compose run --rm -e OPENMETADATA_TOKEN -e TRINO_PASSWORD ingest
@@ -183,6 +188,7 @@
       no_log: true
 
     - name: Verify exact table in OpenMetadata search including after restart
+      when: trino_scan | bool
       ansible.builtin.uri:
         url: "{{ api }}/search/query?q=fullyQualifiedName%3A%22{{ marker }}%22&index=table_search_index&size=10"
         headers:

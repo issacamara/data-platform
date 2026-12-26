@@ -26,8 +26,13 @@ variable "snapshot_stamp" {
     error_message = "snapshot_stamp must be lowercase letters and digits."
   }
 }
+variable "only_hosts" {
+  type        = list(string)
+  default     = []
+  description = "Create VMs and disks for these roles only. Empty means every role."
+}
 locals {
-  active  = var.vms_present ? local.hosts : {}
+  active  = { for k, v in local.hosts : k => v if var.vms_present && (length(var.only_hosts) == 0 || contains(var.only_hosts, k)) }
   restore = var.snapshot_stamp != ""
 }
 variable "ui_source_ranges" {

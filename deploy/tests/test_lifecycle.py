@@ -98,7 +98,7 @@ esac
 
 class TestLifecycle(unittest.TestCase):
     def run_action(self, action, running="", fail="", legacy=False, absent=False, seed=(),
-                   partial=(), snap_status="READY", ok=None, fresh=False):
+                   partial=(), snap_status="READY", ok=None, fresh=False, om_only=False):
         roles = [r for r in ROLES if not (legacy and r == "openmetadata")]
         with tempfile.TemporaryDirectory() as tmp:
             stubs = {
@@ -135,7 +135,8 @@ class TestLifecycle(unittest.TestCase):
             env.update(PATH=tmp + ":" + os.environ["PATH"], RUNNER_TEMP=tmp, TRACE=str(trace),
                        RUNNING=running, FAIL_STAGE=fail, LEGACY="yes" if legacy else "no",
                        ABSENT=str(Path(tmp, "absent")), SNAPSHOTS=str(Path(tmp, "snapshots")),
-                       SNAP_STATUS=snap_status, FRESH=str(fresh).lower())
+                       SNAP_STATUS=snap_status, FRESH=str(fresh).lower(),
+                       OPENMETADATA_ONLY=str(om_only).lower())
             result = subprocess.run(["/bin/bash", "deploy/lifecycle.sh", action], cwd=ROOT, env=env)
             self.assertEqual(result.returncode == 0, ok if ok is not None else not fail)
             return trace.read_text().splitlines()
@@ -252,6 +253,23 @@ class TestLifecycle(unittest.TestCase):
                 steps = self.run_action("deploy", **case)
                 self.assertEqual(steps[0], "terraform apply")
                 self.assertEqual(steps[-1], "install-airflow.yml")
+
+    def test_openmetadata_only(self):
+        others = tuple(r for r in ROLES if r not in ("postgres", "openmetadata", "airflow"))
+        steps = self.run_action("deploy", absent=True, om_only=True)
+        self.assertEqual([s for s in steps if s.startswith("install-")], [
+            "install-core.yml", "install-openmetadata.yml"])
+        # Stop and start work it out from the VMs, without the input.
+        steps = self.run_action("stop", running="all", absent=others)
+        self.assertEqual(len([s for s in steps if s.startswith("snapshot dp-")]), 6)
+        steps = self.run_action("start", absent=others)
+        self.assertEqual([s for s in steps if s.startswith("start-services ")], [
+            "start-services postgres", "start-services openmetadata"])
+
+    def test_openmetadata_only_refuses_to_narrow_a_full_stack(self):
+        for case in ({"running": "all"}, {"absent": True, "seed": ("20260101t000000",)}):
+            with self.subTest(case):
+                self.assertEqual(self.run_action("deploy", om_only=True, ok=False, **case), [])
 
     def test_partial_legacy_stop(self):
         steps = self.run_action("stop", running="ozone", legacy=True)
