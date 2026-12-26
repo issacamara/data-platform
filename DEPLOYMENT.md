@@ -95,6 +95,8 @@ gh run list --workflow terraform-demo.yml --limit 1
 gh workflow run terraform-demo.yml --ref main -f plan_run_id=PLAN_RUN_ID
 ```
 
+To run only OpenMetadata, dispatch `gh workflow run platform.yml --ref main -f action=deploy -f openmetadata_only=true`. It creates the `postgres`, `openmetadata` and `airflow` (SSH jump host) VMs and skips the Trino scan, so the catalog starts empty. `stop` and `start` recognise such a stack. It refuses to run over a full stack.
+
 ## 4. Open the deployment connection and bootstrap Docker
 
 After step 3 has provisioned the VMs and the bootstrap workflow is on `main`, dispatch [`bootstrap-demo.yml`](.github/workflows/bootstrap-demo.yml). The `demo` environment requires owner approval.
