@@ -42,3 +42,4 @@ jobs:
       - run: python3 deploy/tests/test_lifecycle.py
       - run: python3 deploy/tests/test_data_products.py
       - run: python3 deploy/tests/test_ensure_cert.py
+      - run: python3 deploy/tests/test_request_sync.py
