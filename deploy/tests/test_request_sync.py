@@ -65,8 +65,7 @@ class OM:
         return copy.deepcopy(list(self.current.values()))
 
     def product(self, ident):
-        assert ident == "target-1", ident
-        return copy.deepcopy(self.target)
+        return copy.deepcopy(self.target if ident == "target-1" else self.current[ident])
 
     def versions(self, ident):
         return copy.deepcopy(self.history[ident])
@@ -79,13 +78,13 @@ class OM:
 
 
 class GH:
-    def __init__(self, issues=()):
-        self.issues, self.calls = list(issues), []
+    def __init__(self, *pages):
+        self.pages, self.calls = list(pages) or [[]], []
 
     def __call__(self, args, stdin=None):
         self.calls.append((args, stdin))
-        if args[:2] == ["issue", "list"]:
-            return json.dumps(self.issues)
+        if args[0] == "api":
+            return json.dumps(self.pages)
         return ISSUE + "\n" if args[:2] == ["issue", "create"] else ""
 
     def created(self):
@@ -187,13 +186,21 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(om.writes, [("req-1", "repository", REPO), ("req-1", "requestIssue", ISSUE)])
 
     def test_issue_already_there(self):
-        om = OM(product("Archived"))
-        gh = GH([{"url": ISSUE, "body": "<!-- request:req-1 -->\r\nsent"}])
+        mine = {"html_url": ISSUE, "body": "<!-- request:req-1 -->\r\nsent", "state": "closed", "labels": []}
+        others = [{"html_url": "other", "body": None}] * 100
+        om, gh = OM(product("Archived")), GH(others, [mine])
         self.assertEqual(run(om, gh)[0], 0)
         self.assertEqual((gh.created(), om.writes), ([], [("req-1", "requestIssue", ISSUE)]))
+        self.assertEqual(gh.calls[0][0], ["api", "--paginate", "--slurp",
+                                          "repos/issacamara/dp-telecom-churn/issues?state=all&per_page=100"])
+
+    def test_pull_request_is_not_the_issue(self):
+        gh = GH([{"html_url": "pull", "body": "<!-- request:req-1 -->", "pull_request": {}}])
+        run(OM(product("Archived")), gh)
+        self.assertEqual(len(gh.created()), 1)
 
     def test_another_request_quoting_the_marker_is_not_mine(self):
-        gh = GH([{"url": "other", "body": "<!-- request:other -->\n```\n<!-- request:req-1 -->\n```"}])
+        gh = GH([{"html_url": "other", "body": "<!-- request:other -->\n```\n<!-- request:req-1 -->\n```"}])
         run(OM(product("Archived")), gh)
         self.assertEqual(len(gh.created()), 1)
 
@@ -247,13 +254,26 @@ class SyncTest(unittest.TestCase):
             changed = int((NOW - timedelta(minutes=minutes)).timestamp() * 1000)
             return {**product(status), "updatedAt": changed}
 
-        for status, minutes, reset in (("Rejected", 0, True), ("Draft", 3, True), ("Draft", 1, False),
+        for status, minutes, reset in (("Rejected", 3, True), ("Rejected", 1, False),
+                                       ("Draft", 3, True), ("Draft", 1, False),
                                        ("Unprocessed", 3, True), ("Unprocessed", 1, False)):
             with self.subTest(status=status, minutes=minutes):
                 om, gh = OM(at(status, minutes)), GH()
                 self.assertEqual(run(om, gh)[0], 0)
                 self.assertEqual(om.writes, [("req-1", "readyForReview", ["No"])] if reset else [])
                 self.assertEqual(gh.calls, [])
+
+    def test_ready_is_read_again_before_the_reset(self):
+        old = int((NOW - timedelta(minutes=3)).timestamp() * 1000)
+        listed = {**product("Draft"), "updatedAt": old}
+        for what, fresh in (("sent to review", {**listed, "entityStatus": "In Review"}),
+                            ("just edited", product("Draft")),
+                            ("ready withdrawn", {**product("Draft", readyForReview=["No"]), "updatedAt": old})):
+            with self.subTest(what):
+                om = OM(listed)
+                om.product = lambda ident, fresh=fresh: fresh
+                self.assertEqual(run(om, GH()), (0, ""))
+                self.assertEqual(om.writes, [])
 
     def test_nothing_to_do(self):
         for value in (product("In Review"), product(requestIssue=ISSUE), product(readyForReview=["No"]),

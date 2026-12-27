@@ -233,7 +233,14 @@ def workflow():
     decide(task, "new")
     wait_status(product, "Approved")
     assert_decided_by_governor(product, "Approved")
-    ok(bot_token(admin), "PATCH", path, [add("requestIssue", "https://github.com/example/demo/issues/1")])
+    # What request-sync reads to check the decision, with its own rights.
+    bot = bot_token(admin)
+    team = ok(bot, "GET", "teams/name/DataGovernanceOffice?fields=users")
+    assert {user["name"] for user in team["users"]} >= {"data-governor"}, team
+    ok(bot, "GET", f"{path}/versions")
+    refused(bot, "PATCH", f"teams/{team['id']}", [{"op": "add", "path": "/description", "value": "changed"}],
+            "request-sync edited a team")
+    ok(bot, "PATCH", path, [add("requestIssue", "https://github.com/example/demo/issues/1")])
     time.sleep(10)
     assert status(product) == "Approved" and not tasks(product), "saving requestIssue restarted the review"
 

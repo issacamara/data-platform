@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -182,13 +183,12 @@ def issue_body(request):
 
 def ensure_issue(gh, repo, request):
     """The request's issue in owner/name, opened unless it is already there."""
-    # shortcut: looks at 1000 issues, page through them if a repo ever holds more requests.
-    listed = json.loads(gh(["issue", "list", "--repo", repo, "--label", LABEL, "--state", "all",
-                            "--limit", "1000", "--json", "url,body"]))
-    for issue in listed:
+    # Not `gh issue list --label`: its search index lags behind, and a label can be removed.
+    pages = json.loads(gh(["api", "--paginate", "--slurp", f"repos/{repo}/issues?state=all&per_page=100"]))
+    for issue in (issue for page in pages for issue in page):
         # Only the first line: request text further down could quote another request's marker.
-        if issue["body"].startswith(marker(request["requestId"])):
-            return issue["url"]
+        if "pull_request" not in issue and (issue["body"] or "").startswith(marker(request["requestId"])):
+            return issue["html_url"]
     gh(["label", "create", LABEL, "--force", "--repo", repo])
     return gh(["issue", "create", "--repo", repo, "--title", f"Data request: {request['name']}",
                "--label", LABEL, "--body-file", "-"], issue_body(request)).strip()
@@ -245,22 +245,35 @@ def handle(om, gh, product, create_repo):
     return link
 
 
+def ready(product):
+    extension = product.get("extension") or {}
+    return chosen(extension, "readyForReview") == "Yes" and not extension.get("requestIssue")
+
+
+def stale(product, now):
+    """Not decided, and unchanged long enough for the workflow to have looked at it."""
+    # A new product starts Unprocessed.
+    return (product.get("entityStatus") in ("Rejected", "Draft", "Unprocessed")
+            and now - product["updatedAt"] / 1000 >= 120)
+
+
 def sync(om, gh, now, create_repo):
     """Handle every request that is ready and has no issue; return how many failed."""
     failed = 0
+    started = time.monotonic()
     for product in om.products():
-        extension = product.get("extension") or {}
-        if chosen(extension, "readyForReview") != "Yes" or extension.get("requestIssue"):
+        if not ready(product):
             continue
         ident, status = product["id"], product.get("entityStatus")
         try:
             if status in ("Approved", "Archived"):
                 print(f"request {ident}: issue {handle(om, gh, product, create_repo)}")
-            # A new product starts Unprocessed; the workflow may still be checking a recent change.
-            elif status == "Rejected" or (status in ("Draft", "Unprocessed")
-                                          and now.timestamp() - product["updatedAt"] / 1000 >= 120):
-                om.set(ident, "readyForReview", ["No"])
-                print(f"request {ident}: ready reset to No")
+            elif stale(product, now.timestamp()):
+                # The list may be old by now: resetting a request sent to review would lose its approval.
+                fresh = om.product(ident)
+                if ready(fresh) and stale(fresh, now.timestamp() + time.monotonic() - started):
+                    om.set(ident, "readyForReview", ["No"])
+                    print(f"request {ident}: ready reset to No")
         except Exception as error:  # one bad request must not block the others
             failed += 1
             # Other messages could quote the request: only ours and the HTTP status are shown.

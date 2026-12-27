@@ -74,7 +74,9 @@ for name, label, kind, config, description in FIELDS:
 
 api("PUT", "policies", {"name": "RequestSyncPolicy", "rules": [
     {"name": "RequestSyncRule", "effect": "allow", "operations": ["ViewAll", "EditCustomFields"],
-     "resources": ["dataProduct"]}]})
+     "resources": ["dataProduct"]},
+    # To check that a member of the office decided; a team's users need ViewAll, and bots get no team policy.
+    {"name": "RequestSyncTeamRule", "effect": "allow", "operations": ["ViewAll"], "resources": ["team"]}]})
 role = api("PUT", "roles", {"name": "RequestSync", "policies": ["RequestSyncPolicy"]})["id"]
 # The server keeps the existing token on a re-run; botName is what lets the second PUT through.
 api("PUT", "users", {"name": BOT, "email": f"{BOT}@open-metadata.org", "isBot": True, "botName": BOT,
