@@ -274,7 +274,7 @@ A stack that still has a `dp-catalog` VM cannot be upgraded in place: the new VM
 
 Back up this directory alongside PostgreSQL. It holds the DB login, JWT signing keys, and Fernet encryption key.
 
-The installer migrates a dedicated PostgreSQL database, starts OpenMetadata against private OpenSearch, and runs a one-shot Trino metadata scan with the existing Ranger analyst login. It checks search for `demo-trino.lakehouse.install.allowed`. Redeploy to refresh metadata. Start checks that the server and search are healthy before releasing Airflow.
+The installer migrates a dedicated PostgreSQL database, starts OpenMetadata against private OpenSearch, and runs a one-shot Trino metadata scan with the existing Ranger analyst login. It checks search for `trino.lakehouse.install.allowed`. Redeploy to refresh metadata. Start checks that the server and search are healthy before releasing Airflow.
 ### Data product quality jobs
 
 Set the `DEMO_CATALOG_SECRETS` JSON Secret Manager secret with `OPENMETADATA_USER` and `OPENMETADATA_PASSWORD`. Use the active OpenMetadata login. For the existing OpenMetadata demo admin, use `om-admin@open-metadata.org` and `Admin1234567`. Spark stores these credentials in its root-only `/opt/platform/.env`.

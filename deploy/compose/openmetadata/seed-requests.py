@@ -1,0 +1,101 @@
+"""Create the data request form and the request-sync bot. Safe to re-run."""
+import json
+import os
+import urllib.error
+import urllib.request
+
+API = "http://127.0.0.1:8585/api/v1"
+BOT = "request-sync"
+NO_PERSONAL = " Do not include personal or confidential data."
+
+
+def table(*columns):
+    return {"columns": list(columns)}
+
+
+def choice(*values):
+    return {"values": list(values), "multiSelect": False}
+
+
+# name, label, type, type settings, what to write
+FIELDS = [
+    ("decisionSupported", "Decision it supports", "markdown", None,
+     "The decision these figures will help you take. Example: where to spend the retention budget next quarter."
+     + NO_PERSONAL),
+    ("consumers", "Users", "markdown", None,
+     "Who will use it, and how often. Example: the retention team, every Monday." + NO_PERSONAL),
+    ("refreshFrequency", "Refresh frequency", "enum", choice("Daily", "Weekly", "Monthly"),
+     "How often the figures must be updated. Example: Monthly."),
+    ("goldTables", "Gold tables", "table-cp", table("Table", "One row per"),
+     "The tables you want, at least one. Example: churn_monthly, one row per region and month."),
+    ("goldColumns", "Gold columns", "table-cp",
+     table("Table", "Column", "Meaning or calculation", "Classification"),
+     "At least one column per table, classified Public or Internal. Example: churn_monthly, churn_rate, "
+     "customers lost in the month / customers at its start, Internal."),
+    ("qualityMetrics", "Quality metrics", "table-cp", table("Table", "What is checked", "Dimension", "Target"),
+     "At least one check per table. Example: churn_monthly, one row per region and month, Uniqueness, 0 duplicates."),
+    ("accessGroup", "Access group", "string", None,
+     "Data Governance Office, for a new product: the exact directory group that may read it. Example: grp_retention."),
+    ("targetProduct", "Target product", "entityReference", ["dataProduct"],
+     "Data Governance Office, to add to an existing product instead: that product. Example: churn."),
+    ("readyForReview", "Ready for review", "enum", choice("No", "Yes"),
+     "Set to Yes when the request is complete, to send it for review. Example: Yes."),
+    ("requestIssue", "Request issue", "string", None,
+     "Filled by the platform, leave empty: the GitHub issue of this request. "
+     "Example: https://github.com/example/dp-telecom-churn/issues/1."),
+    ("repository", "Repository", "string", None,
+     "Filled by the platform, leave empty: the GitHub project of this product. "
+     "Example: https://github.com/example/dp-telecom-churn."),
+]
+
+
+def api(method, path, body=None, content="application/json"):
+    request = urllib.request.Request(
+        f"{API}/{path}",
+        data=None if body is None else json.dumps(body).encode(),
+        method=method,
+        headers={"Authorization": f"Bearer {os.environ['OM_TOKEN']}", "Content-Type": content},
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response)
+
+
+def patch(path, operation, field, value):
+    api("PATCH", path, [{"op": operation, "path": field, "value": value}], "application/json-patch+json")
+
+
+product_type = api("GET", "metadata/types/name/dataProduct")["id"]
+for name, label, kind, config, description in FIELDS:
+    field = {"name": name, "displayName": label, "description": description,
+             "propertyType": {"id": api("GET", f"metadata/types/name/{kind}")["id"], "type": "type"}}
+    if config:
+        field["customPropertyConfig"] = {"config": config}
+    api("PUT", f"metadata/types/{product_type}", field)
+
+api("PUT", "policies", {"name": "RequestSyncPolicy", "rules": [
+    {"name": "RequestSyncRule", "effect": "allow", "operations": ["ViewAll", "EditCustomFields"],
+     "resources": ["dataProduct"]}]})
+role = api("PUT", "roles", {"name": "RequestSync", "policies": ["RequestSyncPolicy"]})["id"]
+# The server keeps the existing token on a re-run; botName is what lets the second PUT through.
+api("PUT", "users", {"name": BOT, "email": f"{BOT}@open-metadata.org", "isBot": True, "botName": BOT,
+                     "authenticationMechanism": {"authType": "JWT", "config": {"JWTTokenExpiry": "Unlimited"}}})
+api("PUT", "bots", {"name": BOT, "botUser": BOT})
+# New bots also get DefaultBotRole, which can edit descriptions and tags: keep only our role.
+patch(f"users/{api('GET', f'users/name/{BOT}')['id']}", "add", "/roles", [{"id": role, "type": "role"}])
+
+for name in ("network", "churn", "usage", "customers"):
+    try:
+        product = api("GET", f"dataProducts/name/{name}?fields=extension")
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            continue
+        raise
+    values = product.get("extension")
+    if values and values.get("repository"):
+        continue
+    url = f"https://github.com/issacamara/dp-telecom-{name}"
+    path = f"dataProducts/{product['id']}"
+    if values:
+        patch(path, "add", "/extension/repository", url)
+    else:
+        patch(path, "add", "/extension", {"repository": url})

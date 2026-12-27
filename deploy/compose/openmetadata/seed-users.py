@@ -17,10 +17,11 @@ def api(method, path, body=None, content="application/json"):
         return json.load(response)
 
 
-def role(name, rule_effect, operations, resources):
-    """Create or update a role backed by one policy of its own."""
+def role(name, *rules):
+    """Create or update a role backed by one policy of its own; a rule is (effect, operations, resources)."""
     api("PUT", "policies", {"name": f"{name}Policy", "rules": [
-        {"name": f"{name}Rule", "effect": rule_effect, "operations": operations, "resources": resources}]})
+        {"name": f"{name}Rule{number}", "effect": effect, "operations": operations, "resources": resources}
+        for number, (effect, operations, resources) in enumerate(rules, 1)]})
     return api("PUT", "roles", {"name": name, "policies": [f"{name}Policy"]})["id"]
 
 
@@ -37,12 +38,14 @@ def builtin(name):
 
 
 # Data Consumer may edit descriptions and tags, so read-only needs an explicit deny.
-read_only = role("DataCitizen", "deny", [
-    "EditDescription", "EditTags", "EditGlossaryTerms", "EditTier", "EditCertification"], ["all"])
+read_only = role("DataCitizen", ("deny", [
+    "EditDescription", "EditTags", "EditGlossaryTerms", "EditTier", "EditCertification"], ["all"]))
 # Owners already get every operation on what they own; this adds creating data products.
-product_owner = role("DataProductOwner", "allow", ["Create"], ["dataProduct"])
-governance = role("DataGovernance", "allow", ["All"], [
-    "glossary", "glossaryTerm", "classification", "tag", "policy"])
+product_owner = role("DataProductOwner", ("allow", ["Create"], ["dataProduct"]))
+# The second rule lets the office fill in its fields of a data request it does not own.
+governance = role("DataGovernance",
+                  ("allow", ["All"], ["glossary", "glossaryTerm", "classification", "tag", "policy"]),
+                  ("allow", ["EditCustomFields"], ["dataProduct"]))
 
 assign("data-citizen", builtin("DataConsumer"), read_only)
 assign("data-product-owner", builtin("DataConsumer"), product_owner)

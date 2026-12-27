@@ -50,6 +50,8 @@ jobs:
           test "$(status "$citizen" dataProducts "$product")" = 403
           test "$(status "$owner" dataProducts "$product")" = 201
           curl -fsS -H "Authorization: Bearer $token" --get \
-            --data-urlencode 'q=fullyQualifiedName:"demo-trino.lakehouse.install.allowed"' \
+            --data-urlencode 'q=fullyQualifiedName:"trino.lakehouse.install.allowed"' \
             --data-urlencode 'index=table_search_index' "$api/search/query" |
-            jq -e 'any(.hits.hits[]; ._source.fullyQualifiedName == "demo-trino.lakehouse.install.allowed")'
+            jq -e 'any(.hits.hits[]; ._source.fullyQualifiedName == "trino.lakehouse.install.allowed")'
+      - name: Check the data request form
+        run: python3 deploy/tests/request-flow.py form
