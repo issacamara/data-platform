@@ -6,12 +6,19 @@
   vars:
     nifi_image: apache/nifi@sha256:bc4f695c6ae29c51b68062a16463fb4f6c93ccac8609e774d5097af0be034672 # 2.13.0
     nifi_secrets: "{{ lookup('ansible.builtin.env', 'DEMO_NIFI_SECRETS') | from_json | combine({'admin_password': 'Admin1234567'}) }}" # fixed demo login
+    storage_keys: "{{ lookup('ansible.builtin.env', 'DEMO_OZONE_SECRETS') | from_json }}" # the keys products use too
     smoke_marker: "nifi-smoke-{{ lookup('ansible.builtin.env', 'GITHUB_RUN_ID') }}-{{ lookup('ansible.builtin.env', 'GITHUB_RUN_ATTEMPT') }}"
   tasks:
     - name: Validate NiFi secrets
       ansible.builtin.assert:
         that: nifi_secrets[item] is match('^[A-Za-z0-9_-]{12,}$')
       loop: [admin_password, sensitive_props_key]
+      no_log: true
+
+    - name: Validate storage keys
+      ansible.builtin.assert:
+        that: storage_keys[item] | default('') | length > 0
+      loop: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]
       no_log: true
 
     - name: Protect service files on the host
@@ -30,6 +37,7 @@
       loop:
         - { src: compose.yaml, dest: compose.yaml }
         - { src: smoke-flow.py, dest: smoke-flow.py }
+        - { src: storage-service.py, dest: storage-service.py }
 
     - name: Set the NiFi image and protected credentials
       ansible.builtin.copy:
@@ -115,6 +123,37 @@
       ansible.builtin.assert:
         that: nifi_record.rc == 0
         fail_msg: "Marker {{ smoke_marker }} not found in the NiFi output directory."
+
+    - name: Give NiFi the storage keys as a shared controller service
+      ansible.builtin.command: python3 /opt/platform/storage-service.py
+      args:
+        stdin: "{{ {'admin_password': nifi_secrets.admin_password} | combine(storage_keys) | to_json }}"
+      register: nifi_storage
+      changed_when: >-
+        nifi_storage.stdout is search('"changed": true')
+      failed_when: false
+      no_log: true
+
+    # The script prints no key, so its output can be shown.
+    - name: Require the storage service to be enabled and valid
+      ansible.builtin.assert:
+        that:
+          - nifi_storage.rc | default(1) == 0
+          - (nifi_storage.stdout | from_json).state == 'ENABLED'
+          - (nifi_storage.stdout | from_json).validationErrors | length == 0
+        fail_msg: "Storage service setup failed: {{ nifi_storage.stdout | default('') }} {{ nifi_storage.stderr | default('') }}"
+
+    # Any HTTP answer proves that the firewall is open. The platform smoke test runs NiFi without an Ozone host.
+    - name: Reach storage from the NiFi container
+      when: "'ozone' in groups['platform']"
+      ansible.builtin.command:
+        argv: [docker, compose, exec, -T, nifi, curl, -sS, --max-time, "10", -o, /dev/null, "http://dp-ozone:9878"]
+        chdir: /opt/platform
+      register: nifi_to_storage
+      until: nifi_to_storage.rc == 0
+      retries: 3
+      delay: 5
+      changed_when: false
 
     - name: Record the verified marker for future starts
       ansible.builtin.copy:

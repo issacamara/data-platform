@@ -125,7 +125,14 @@ if [[ ${INSTALL_ACCESS:-false} == true ]]; then
   timeout --kill-after=15s 20m ansible-playbook deploy/ansible/install-access.yml "${limit[@]}"
 fi
 if [[ ${INSTALL_NIFI:-false} == true ]]; then
-  timeout --kill-after=15s 15m ansible-playbook deploy/ansible/install-nifi.yml "${limit[@]}"
+  # Read only here, not with the job's other secrets: no other command needs the storage key.
+  ozone_secrets=$(gcloud secrets versions access latest --secret=DEMO_OZONE_SECRETS \
+    --project="$TF_VAR_project" --quiet)
+  while IFS= read -r line; do
+    if [[ -n "$line" ]]; then printf '::add-mask::%s\n' "$line"; fi
+  done <<<"$ozone_secrets"
+  DEMO_OZONE_SECRETS=$ozone_secrets timeout --kill-after=15s 15m \
+    ansible-playbook deploy/ansible/install-nifi.yml "${limit[@]}"
 fi
 if [[ ${INSTALL_AIRFLOW:-false} == true ]]; then
   timeout --kill-after=15s 30m ansible-playbook deploy/ansible/install-airflow.yml "${limit[@]}"

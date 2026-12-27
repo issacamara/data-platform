@@ -7,15 +7,18 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 REQUEST_KEY = "owner-wide-key"
-# Every simulated command first reports whether the request script's GitHub key reached it.
+STORAGE_KEY = "made-up-storage-key"
+# Every simulated command first reports whether the request script's GitHub key or the storage key reached it.
 SPY = f"""if [[ "$(env) $*" == *{REQUEST_KEY}* ]]; then echo "${{0##*/}} $*" >> "$SEEN"; fi
+if [[ "$(env) $*" == *{STORAGE_KEY}* ]]; then echo "${{0##*/}} $*" >> "$SEEN_STORAGE"; fi
 echo "${{0##*/}}" >> "$CALLED"
 """
 ROLES = "postgres ozone hive spark ranger trino nifi openmetadata airflow".split()
-GCLOUD = """#!/bin/bash
+GCLOUD = f"""#!/bin/bash
 set -eu
 if [[ $1 = auth ]]; then echo token; exit; fi
 if [[ $1 = secrets ]]; then
+  if [[ $* = *--secret=DEMO_OZONE_SECRETS* ]]; then echo {STORAGE_KEY}; exit; fi
   [[ $* = *--secret=DEMO_REQUEST_GITHUB_TOKEN* ]]
   if grep -q ERROR "$REQUEST_KEY_FILE"; then cat "$REQUEST_KEY_FILE" >&2; exit 1; fi
   cat "$REQUEST_KEY_FILE"
@@ -29,11 +32,11 @@ if [[ $2 = snapshots ]]; then
   case "$3" in
     create)
       echo "snapshot $4" >> "$TRACE"
-      echo "$4 ${SNAP_STATUS} ${4##*-}" >> "$SNAPSHOTS" ;;
+      echo "$4 ${{SNAP_STATUS}} ${{4##*-}}" >> "$SNAPSHOTS" ;;
     list) cat "$SNAPSHOTS" ;;
     delete)
       shift 3
-      while [[ ${1:-} = dp-* ]]; do
+      while [[ ${{1:-}} = dp-* ]]; do
         echo "snapshot-delete $1" >> "$TRACE"
         grep -v "^$1 " "$SNAPSHOTS" > "$SNAPSHOTS.new" || true
         mv "$SNAPSHOTS.new" "$SNAPSHOTS"
@@ -44,14 +47,14 @@ if [[ $2 = snapshots ]]; then
   exit
 fi
 case "$3" in
-  list) [[ ${LEGACY:-no} = yes ]] || echo dp-openmetadata ;;
+  list) [[ ${{LEGACY:-no}} = yes ]] || echo dp-openmetadata ;;
   describe)
     if [[ $* = *accessConfigs* ]]; then
       echo 192.0.2.10
-    elif grep -qx "${4#dp-}" "$ABSENT"; then
+    elif grep -qx "${{4#dp-}}" "$ABSENT"; then
       echo "ERROR: The resource 'projects/test/zones/test/instances/$4' was not found" >&2
       exit 1
-    elif [[ $RUNNING = all || " $RUNNING " = *" ${4#dp-} "* ]]; then
+    elif [[ $RUNNING = all || " $RUNNING " = *" ${{4#dp-}} "* ]]; then
       echo RUNNING
     else
       echo TERMINATED
@@ -60,11 +63,11 @@ case "$3" in
     operation=$3
     shift 3
     vms=()
-    while [[ ${1:-} = dp-* ]]; do
+    while [[ ${{1:-}} = dp-* ]]; do
       vms+=("$1")
       shift
     done
-    echo "$operation ${vms[*]}" >> "$TRACE" ;;
+    echo "$operation ${{vms[*]}}" >> "$TRACE" ;;
   *) exit 9 ;;
 esac
 """
@@ -133,6 +136,8 @@ class TestLifecycle(unittest.TestCase):
             trace.touch()
             seen, called = Path(tmp, "seen"), Path(tmp, "called")
             seen.touch()
+            seen_storage = Path(tmp, "seen-storage")
+            seen_storage.touch()
             called.touch()
             Path(tmp, "request-key").write_text(request_key + "\n")
             gone = roles if absent is True else absent or ()
@@ -149,7 +154,7 @@ class TestLifecycle(unittest.TestCase):
                 "test",
             )
             env.update(PATH=tmp + ":" + os.environ["PATH"], RUNNER_TEMP=tmp, TRACE=str(trace),
-                       SEEN=str(seen), CALLED=str(called), REQUEST_KEY_FILE=str(Path(tmp, "request-key")),
+                       SEEN=str(seen), SEEN_STORAGE=str(seen_storage), CALLED=str(called), REQUEST_KEY_FILE=str(Path(tmp, "request-key")),
                        RUNNING=running, FAIL_STAGE=fail, LEGACY="yes" if legacy else "no",
                        ABSENT=str(Path(tmp, "absent")), SNAPSHOTS=str(Path(tmp, "snapshots")),
                        SNAP_STATUS=snap_status, FRESH=str(fresh).lower(),
@@ -157,6 +162,7 @@ class TestLifecycle(unittest.TestCase):
             result = subprocess.run(["/bin/bash", "deploy/lifecycle.sh", action], cwd=ROOT, env=env)
             self.assertEqual(result.returncode == 0, ok if ok is not None else not fail)
             self.saw_key, self.called = seen.read_text().splitlines(), set(called.read_text().split())
+            self.saw_storage_key = seen_storage.read_text().splitlines()
             return trace.read_text().splitlines()
 
     def test_cold_start(self):
@@ -296,6 +302,13 @@ class TestLifecycle(unittest.TestCase):
         for path in [*ROOT.glob(".github/workflows/*.yml"), ROOT / "deploy/lifecycle.sh"]:
             if path.name != "openmetadata-checks.yml":
                 self.assertNotIn("DEMO_REQUEST_GITHUB_TOKEN", path.read_text(), path.name)
+
+    def test_only_the_nifi_playbook_gets_the_storage_key(self):
+        self.run_action("deploy", absent=True)
+        command, = self.saw_storage_key
+        self.assertRegex(command, r"^timeout .* ansible-playbook deploy/ansible/install-nifi\.yml ")
+        for path in [*ROOT.glob(".github/workflows/*.yml"), ROOT / "deploy/lifecycle.sh"]:
+            self.assertNotIn("DEMO_OZONE_SECRETS", path.read_text(), path.name)
 
     def test_request_key_not_configured(self):
         for error, ok in (("NOT_FOUND", True), ("PERMISSION_DENIED", True), ("UNAVAILABLE", False)):

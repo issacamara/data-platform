@@ -9,6 +9,7 @@ export TF_VAR_project=ci TF_VAR_zone=smoke IMAGE_REGISTRY=data-platform
 export DEMO_DATABASE_PASSWORDS='{"admin":"Admin1234567","metastore":"Admin1234567","ranger":"Admin1234567","airflow":"Admin1234567"}'
 export DEMO_ACCESS_PASSWORDS='{"ranger_tagsync":"Admin1234567","ranger_usersync":"Admin1234567","ranger_keyadmin":"Admin1234567","trino_shared_secret":"Admin1234567"}'
 export DEMO_NIFI_SECRETS='{"sensitive_props_key":"Admin1234567"}'
+export DEMO_OZONE_SECRETS='{"AWS_ACCESS_KEY_ID":"hadoop","AWS_SECRET_ACCESS_KEY":"ozone-smoke"}'
 export DEMO_CATALOG_SECRETS='{"OPENMETADATA_USER":"ci","OPENMETADATA_PASSWORD":"ci"}'
 export ANSIBLE_HOST_KEY_CHECKING=False ANSIBLE_INVENTORY=$work/inventory.ini
 

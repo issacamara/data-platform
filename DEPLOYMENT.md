@@ -210,6 +210,8 @@ The `DEMO_NIFI_SECRETS` Secret Manager secret holds JSON with `admin_password` a
 
 The [NiFi playbook](deploy/ansible/install-nifi.yml) pins NiFi 2.13.0 and deploys the [NiFi Compose role](deploy/compose/nifi/compose.yaml), with the UI bound to loopback. It waits for the single-user login, then [`smoke-flow.py`](deploy/compose/nifi/smoke-flow.py) uses the REST API to build a `GenerateFlowFile → PutFile` flow and run it once. The playbook searches NiFi's output directory and requires the run's unique marker. To use the UI, forward it with `ssh -N -L 8443:localhost:8443` through the Airflow jump host.
 
+[`storage-service.py`](deploy/compose/nifi/storage-service.py) then gives NiFi the storage keys of `DEMO_OZONE_SECRETS` (the secret must have a version) as the controller service `platform-storage` in the root group, which flows use to write to Ozone. After a key rotation, the next install updates the service: NiFi stops the flows that use it, and they stay stopped until someone starts them again. Where the platform has an Ozone host, the playbook also requires an HTTP answer from `http://dp-ozone:9878` inside the NiFi container. That needs Ozone running and the `dp-s3` firewall rule applied by a platform `deploy`.
+
 ## Demo logins
 
 Every app uses the same demo password. The playbooks set it directly and override the matching secrets, so the secrets only need to exist.
