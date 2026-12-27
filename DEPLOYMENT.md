@@ -267,8 +267,12 @@ Then open `http://localhost:8585`. Sign in with one of the demo accounts below. 
 | --- | --- | --- |
 | `om-admin` | Admin | Everything |
 | `data-citizen` | Regular user | Read only |
-| `data-product-owner` | Data Product Owner | Create data products and manage what they own. An admin must first create a domain, which every data product needs. |
-| `data-governor` | Data Governor, Data Governance Office team | Data Steward edits, plus glossaries, classifications, tags and policies |
+| `data-product-owner` | Data Product Owner | Create data products and manage what they own, except the tasks about it (see below). An admin must first create a domain, which every data product needs. |
+| `data-governor` | Data Governor, Data Governance Office team | Data Steward edits, plus glossaries, classifications, tags and policies. Decides on data requests, but not on their own. |
+
+So that nobody approves their own data request, `data-citizen` and `data-product-owner` cannot edit, reassign, close or delete tasks they filed or that are about something they own, nor file tasks about their own data products.
+
+If a member of the office closes a request's task instead of deciding, the request stays **In Review** and nobody can change its status. The office cannot delete it. An admin replaces the request's reviewers with themselves, then deletes it, which is permanent. The requester files it again.
 
 A stack that still has a `dp-catalog` VM cannot be upgraded in place: the new VM would get new keys that do not match the existing database. Run **Demo platform → destroy** (this erases all demo data), apply the bootstrap IAM module, then deploy.
 

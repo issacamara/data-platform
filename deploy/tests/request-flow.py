@@ -173,6 +173,14 @@ def workflow():
     def fill(product, field, value):
         ok(governor, "PATCH", f"dataProducts/{product['id']}", [add(field, value)])
 
+    def assert_decided_by_governor(product, final):
+        """request-sync trusts a decision by who wrote the version that made the status final."""
+        versions = ok(admin, "GET", f"dataProducts/{product['id']}/versions")["versions"]
+        # Newest first, each one as text.
+        decided = next(v for v in map(json.loads, reversed(versions)) if v["entityStatus"] == final)
+        writer = decided["updatedBy"], decided.get("impersonatedBy")
+        assert writer == ("data-governor", "governance-bot"), f"{final} was written by {writer}"
+
     def submit():
         product = new_request(admin, owner, ready_fields())
         wait_status(product, "In Review")
@@ -195,14 +203,27 @@ def workflow():
     to_owner = {"op": "add", "path": "/assignees", "value": [{"id": owner_id, "type": "user"}]}
     refused(owner, "POST", f"tasks/{task['id']}/resolve", {"transitionId": "new"}, "the owner decided")
     refused(owner, "PATCH", f"tasks/{task['id']}", [to_owner], "the owner took the task")
-    refused(owner, "PATCH", f"tasks/{task['id']}",
-            [to_owner, {"op": "add", "path": "/description", "value": "mine"}], "the owner took the task")
+    to_owner_and_more = [to_owner, {"op": "add", "path": "/description", "value": "mine"}]
+    refused(owner, "PATCH", f"tasks/{task['id']}", to_owner_and_more, "the owner took the task")
+    refused(owner, "POST", f"tasks/{task['id']}/close", {}, "the owner closed the task")
+    refused(owner, "DELETE", f"tasks/{task['id']}", None, "the owner deleted the task")
     refused(owner, "POST", "tasks", {
         "type": "RequestApproval", "category": "Approval", "assignees": ["data-citizen"],
         "about": f"<#E::dataProduct::{product['fullyQualifiedName']}>"}, "the owner asked someone else")
     team = ok(admin, "GET", "teams/name/DataGovernanceOffice")["id"]
     refused(owner, "PATCH", f"users/{owner_id}",
             [{"op": "add", "path": "/teams", "value": [{"id": team, "type": "team"}]}], "the owner joined the office")
+
+    # Still refused once the requester has given the request, access group filled in, to a colleague.
+    given, given_task = submit()
+    citizen_id = ok(admin, "GET", "users/name/data-citizen")["id"]
+    ok(owner, "PATCH", f"dataProducts/{given['id']}", [
+        add("accessGroup", "grp_retention"),
+        {"op": "replace", "path": "/owners", "value": [{"id": citizen_id, "type": "user"}]}])
+    to_colleague = {"op": "add", "path": "/assignees", "value": [{"id": citizen_id, "type": "user"}]}
+    refused(owner, "PATCH", f"tasks/{given_task['id']}", [to_colleague, to_owner_and_more[1]],
+            "the requester gave the task to a colleague")
+    refused(owner, "POST", f"tasks/{given_task['id']}/close", {}, "the requester closed the task")
 
     # New product: only with an access group.
     decide(task, "new")
@@ -211,6 +232,7 @@ def workflow():
     fill(product, "accessGroup", "grp_retention")
     decide(task, "new")
     wait_status(product, "Approved")
+    assert_decided_by_governor(product, "Approved")
     ok(bot_token(admin), "PATCH", path, [add("requestIssue", "https://github.com/example/demo/issues/1")])
     time.sleep(10)
     assert status(product) == "Approved" and not tasks(product), "saving requestIssue restarted the review"
@@ -228,6 +250,7 @@ def workflow():
     fill(product, "targetProduct", target)
     decide(task, "existing")
     wait_status(product, "Archived")
+    assert_decided_by_governor(product, "Archived")
 
     # The server does not refuse a missing comment for this task type: its web page does, from this flag.
     product, task = submit()

@@ -40,10 +40,13 @@ def builtin(name):
     return api("GET", f"roles/name/{name}")["id"]
 
 
-# Owners get every operation on tasks about what they own. Without these, the owner of a data request
-# could hand the office's task, or an approval task of their own making, to a colleague who approves it.
+# Owners get every operation on tasks about what they own, and filers may edit, close and delete theirs.
+# Without these, the requester could hand the office's task, or an approval task of their own making, to a
+# colleague who approves it, or close it and leave the request in review for good.
+# isTaskFiler() still holds once the requester has given the request to another owner.
 # EditAll is there because a patch of several fields at once is only checked against EditAll.
-NO_SELF_APPROVAL = (("deny", ["EditAll", "ReassignTask"], ["task"], "isOwner()"),
+NO_SELF_APPROVAL = (("deny", ["EditAll", "ReassignTask", "CloseTask", "Delete"], ["task"],
+                     "isOwner() || isTaskFiler()"),
                     ("deny", ["CreateTask"], ["dataProduct"], "isOwner()"))
 
 # Data Consumer may edit descriptions and tags, so read-only needs an explicit deny.
