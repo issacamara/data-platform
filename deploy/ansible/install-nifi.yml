@@ -124,6 +124,13 @@
         that: nifi_record.rc == 0
         fail_msg: "Marker {{ smoke_marker }} not found in the NiFi output directory."
 
+    # Before the storage tasks: the next start needs it, even if they fail on a first install.
+    - name: Record the verified marker for future starts
+      ansible.builtin.copy:
+        dest: /opt/platform/lifecycle-nifi-marker
+        content: "{{ smoke_marker }}\n"
+        mode: '0600'
+
     - name: Give NiFi the storage keys as a shared controller service
       ansible.builtin.command: python3 /opt/platform/storage-service.py
       args:
@@ -154,9 +161,3 @@
       retries: 3
       delay: 5
       changed_when: false
-
-    - name: Record the verified marker for future starts
-      ansible.builtin.copy:
-        dest: /opt/platform/lifecycle-nifi-marker
-        content: "{{ smoke_marker }}\n"
-        mode: '0600'

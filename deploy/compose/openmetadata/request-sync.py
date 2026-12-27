@@ -68,9 +68,10 @@ class OpenMetadata:
 
 
 class CommandFailed(RuntimeError):
-    def __init__(self, message, status=None):
+    def __init__(self, message, status=None, errors=""):
         super().__init__(message)
         self.status = status
+        self.errors = errors  # may quote the request: never print it
 
 
 def run(args, stdin=None, cwd=None, timeout=60, **variables):
@@ -84,13 +85,13 @@ def run(args, stdin=None, cwd=None, timeout=60, **variables):
     except subprocess.TimeoutExpired:
         # Its own children too: they may hold the key.
         os.killpg(process.pid, signal.SIGKILL)
-        process.communicate()
-        raise CommandFailed(f"{name} timed out") from None
+        _, errors = process.communicate()
+        raise CommandFailed(f"{name} timed out", errors=errors) from None
     if process.returncode:
         # Its output is not repeated: it could quote the request.
         found = re.search(r"\(HTTP (\d{3})\)\s*$", errors)
         status = f", HTTP {found[1]}" if found else ""
-        raise CommandFailed(f"{name} failed (exit {process.returncode}{status})", found and int(found[1]))
+        raise CommandFailed(f"{name} failed (exit {process.returncode}{status})", found and int(found[1]), errors)
     return output
 
 
@@ -107,6 +108,12 @@ def text(value, field):
 def matching(value, pattern, field):
     if not isinstance(value, str) or not re.fullmatch(pattern, value):
         raise ValueError(f"{field}: not allowed")
+    return value
+
+
+def identifier(value, field):
+    if "todo" in matching(value, IDENTIFIER, field):
+        raise ValueError(f"{field}: contains todo, which marks unfinished work in a project")
     return value
 
 
@@ -129,8 +136,10 @@ def to_request(product):
     status = product.get("entityStatus")
     if status not in ("Approved", "Archived"):
         raise ValueError("entityStatus: not decided")
-    name = matching(product.get("name"), IDENTIFIER, "name")
+    name = identifier(product.get("name"), "name")
     domain = matching(next((d.get("name") for d in product.get("domains") or []), None), IDENTIFIER, "domain")
+    if len(domain) + len(name) > 59:  # the kit's bucket, dp-<domain>-<name>, allows 63
+        raise ValueError("domain and name: longer than 59 characters together")
     owners = [text(owner.get("name"), "owners") for owner in product.get("owners") or []]
     if not owners:
         raise ValueError("owners: missing")
@@ -138,7 +147,7 @@ def to_request(product):
 
     tables = {}
     for row in rows(extension, "goldTables"):
-        table = matching(row.get("Table"), IDENTIFIER, "goldTables, Table")
+        table = identifier(row.get("Table"), "goldTables, Table")
         if table in tables:
             raise ValueError("goldTables: a table is listed twice")
         tables[table] = {"name": table, "oneRowPer": text(row.get("One row per"), "goldTables, One row per"),
@@ -151,7 +160,7 @@ def to_request(product):
     for row in columns:
         classification = matching(row.get("Classification"), "Public|Internal", "goldColumns, classification")
         tables[row["Table"]]["columns"].append({
-            "name": matching(row.get("Column"), IDENTIFIER, "goldColumns, Column"),
+            "name": identifier(row.get("Column"), "goldColumns, Column"),
             "meaning": text(row.get("Meaning or calculation"), "goldColumns, Meaning or calculation"),
             "classification": classification.lower()})
 
@@ -363,12 +372,19 @@ def create_repo(gh, run, request, workdir):
     # Copier runs without the GitHub key. It gets the kit's real address, which the project records for
     # `copier update`, and git reads the local copy instead. Its HOME is thrown away, so that no setting it leaves
     # there reaches the commands with the key; only uv's downloads are kept.
-    run(["uvx", "--python", "3.12", COPIER, "copy", "--quiet", "--defaults", "--trust", "--vcs-ref", KIT_REF,
-         *(part for name, value in answers.items() for part in ("--data", f"{name}={value}")),
-         kit_url, str(project)],
-        timeout=300, HOME=str(copier_home), UV_CACHE_DIR=f"{cache}/.cache/uv",
-        UV_PYTHON_INSTALL_DIR=f"{cache}/.local/share/uv/python", UV_EXCLUDE_NEWER=PACKAGES_BEFORE,
-        **git_setting(f"url.{kit}.insteadOf", kit_url))
+    try:
+        run(["uvx", "--python", "3.12", COPIER, "copy", "--quiet", "--defaults", "--trust", "--vcs-ref", KIT_REF,
+             *(part for name, value in answers.items() for part in ("--data", f"{name}={value}")),
+             kit_url, str(project)],
+            timeout=300, HOME=str(copier_home), UV_CACHE_DIR=f"{cache}/.cache/uv",
+            UV_PYTHON_INSTALL_DIR=f"{cache}/.local/share/uv/python", UV_EXCLUDE_NEWER=PACKAGES_BEFORE,
+            **git_setting(f"url.{kit}.insteadOf", kit_url))
+    except CommandFailed as error:
+        # Its message can quote the request, so it goes to a file that only root and this service can read, not to the log.
+        details = Path(cache, f"kit-error-{request['requestId']}.txt")
+        details.write_text(error.errors, encoding="utf-8")
+        raise CommandFailed(f"the kit refused the request or could not run ({error}); root can read why in {details}"
+                            ) from None
 
     key = {"GH_TOKEN": os.environ["GH_TOKEN"]}
     person = {f"GIT_{role}_{field}": value for role in ("AUTHOR", "COMMITTER")

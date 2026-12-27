@@ -61,12 +61,12 @@ def bot_token(admin):
     return ok(admin, "GET", f"users/token/{bot_id}")["JWTToken"]
 
 
-def new_request(admin, owner, fields):
+def new_request(admin, owner, fields, prefix="request"):
     """Create a data request as its owner, then fill in its form."""
     ok(admin, "PUT", "domains", {"name": "demo", "description": "demo", "domainType": "Aggregate"})
     owner_id = ok(admin, "GET", "users/name/data-product-owner")["id"]
     product = ok(owner, "POST", "dataProducts", {
-        "name": f"request_{time.time_ns()}", "description": "A data request", "domains": ["demo"],
+        "name": f"{prefix}_{time.time_ns()}", "description": "A data request", "domains": ["demo"],
         "owners": [{"id": owner_id, "type": "user"}]})
     ok(owner, "PATCH", f"dataProducts/{product['id']}", [{"op": "add", "path": "/extension", "value": fields}])
     return product
@@ -126,8 +126,14 @@ INCOMPLETE = {
     "classification Confidential": ready_fields(
         goldColumns=with_row("goldColumns", Classification="Confidential")),
     "a space after one table name": ready_fields(goldColumns=with_row("goldColumns", Table="churn_monthly ")),
+    "a table named todo": ready_fields(**{
+        field: with_row(field, Table="todo_monthly") for field in ("goldTables", "goldColumns", "qualityMetrics")}),
+    "a column named todo": ready_fields(goldColumns=with_row("goldColumns", Column="todo_rate")),
     "ready is No": ready_fields(readyForReview=["No"]),
 }
+# The area is `demo` and the number after the prefix has 19 digits.
+LONGEST = "a" * 35
+BAD_NAMES = {"a product named todo": "todo", "area and name of 60 characters": LONGEST + "a"}
 
 
 def workflow():
@@ -181,16 +187,18 @@ def workflow():
         writer = decided["updatedBy"], decided.get("impersonatedBy")
         assert writer == ("data-governor", "governance-bot"), f"{final} was written by {writer}"
 
-    def submit():
-        product = new_request(admin, owner, ready_fields())
+    def submit(prefix="request"):
+        product = new_request(admin, owner, ready_fields(), prefix)
         wait_status(product, "In Review")
         return product, wait_task(product)
 
     incomplete = {what: new_request(admin, owner, fields) for what, fields in INCOMPLETE.items()}
+    incomplete.update({what: new_request(admin, owner, ready_fields(), prefix) for what, prefix in BAD_NAMES.items()})
     draft = incomplete["ready is No"]
     refused(owner, "PATCH", f"dataProducts/{draft['id']}", approve, "the owner approved a draft")
 
-    product, task = submit()
+    product, task = submit(LONGEST)
+    assert len("demo" + product["name"]) == 59, product["name"]
     path = f"dataProducts/{product['id']}"
     refused(owner, "PATCH", path, approve, "the owner approved a request in review")
     # The later complete request is in review, so these were looked at too; leave slow ones some time.

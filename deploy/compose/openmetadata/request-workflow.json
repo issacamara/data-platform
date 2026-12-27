@@ -39,15 +39,19 @@
     {
       "type": "automatedTask", "subType": "checkEntityAttributesTask", "name": "CheckContent",
       "displayName": "Are the tables consistent?",
-      "description": "Every cell is filled, columns are Public or Internal, and the three lists name the same tables. Each reduce starts from the allowed names and empties them at the first unknown one.",
+      "description": "Every cell is filled, columns are Public or Internal, and the three lists name the same tables. No product, table or column name contains todo, and area and product name have at most 59 characters together (substr -60 is empty below 60). Each reduce starts from the allowed names and empties them at the first unknown one.",
       "config": {"rules": {"and": [
+        {"!": [{"in": ["todo", {"var": "name"}]}]},
+        {"!": [{"substr": [{"cat": [{"var": "domains.0.name"}, {"var": "name"}]}, -60]}]},
         {"all": [{"var": "extension.goldTables.rows"}, {"and": [
           {"isPropertySet": [{"var": ""}, "Table"]},
+          {"!": [{"in": ["todo", {"var": "Table"}]}]},
           {"isPropertySet": [{"var": ""}, "One row per"]}
         ]}]},
         {"all": [{"var": "extension.goldColumns.rows"}, {"and": [
           {"isPropertySet": [{"var": ""}, "Table"]},
           {"isPropertySet": [{"var": ""}, "Column"]},
+          {"!": [{"in": ["todo", {"var": "Column"}]}]},
           {"isPropertySet": [{"var": ""}, "Meaning or calculation"]},
           {"in": [{"var": "Classification"}, ["Public", "Internal"]]}
         ]}]},

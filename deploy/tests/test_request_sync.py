@@ -157,6 +157,12 @@ class RequestTest(unittest.TestCase):
             "refreshFrequency": product(refreshFrequency=["Hourly"]),
             "consumers": product(consumers=" "),
             "accessGroup": product(accessGroup="x;y"),
+            "name: contains todo": {**product(), "name": "my_todo_list"},
+            "goldTables, Table: contains todo": product(goldTables=rows(tables, ["my_todo", "x"])),
+            "goldColumns, Column: contains todo": product(
+                goldColumns=rows(columns, ["churn_monthly", "rate_todo", "m", "Public"])),
+            "domain and name: longer than 59 characters": {
+                **product(), "name": "n" * 40, "domains": [{"name": "d" * 20}]},
         }
         for field, value in bad.items():
             with self.subTest(field):
@@ -166,6 +172,11 @@ class RequestTest(unittest.TestCase):
                 failed, output = run(OM(value), gh)
                 self.assertEqual((failed, gh.calls), (1, []))
                 self.assertIn(field, output)
+
+
+    def test_longest_names(self):
+        request = SYNC["to_request"]({**product(), "name": "n" * 40, "domains": [{"name": "d" * 19}]})
+        self.assertEqual(len(request["domain"] + request["name"]), 59)
 
 
 class SyncTest(unittest.TestCase):
@@ -446,6 +457,22 @@ class RepoTest(unittest.TestCase):
         for args, variables in hub.commands:
             for given in [*args, *variables.values()]:
                 self.assertNotIn("someone", given)
+
+    def test_kit_refusal(self):
+        hub = Hub()
+
+        def refused(args, **options):
+            raise SYNC["CommandFailed"]("uvx --python 3.12 failed (exit 1)", errors=f"ValueError: {NASTY}")
+
+        hub.run = refused
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}):
+            failed, output = run(OM(product()), hub.gh, hub.create)
+            details = Path(home, "kit-error-req-1.txt")
+            self.assertEqual(failed, 1)
+            self.assertIn("the kit refused the request or could not run", output)
+            self.assertIn(str(details), output)
+            self.assertNotIn("someone", output)
+            self.assertIn(NASTY.replace("\r", "\n"), details.read_text(encoding="utf-8"))
 
     def test_real_git_and_what_each_command_receives(self):
         """Real git against a local folder in place of GitHub; gh and uvx are small stand-ins."""
