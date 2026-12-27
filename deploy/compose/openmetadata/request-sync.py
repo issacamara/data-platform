@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -74,14 +75,23 @@ class CommandFailed(RuntimeError):
 
 def run(args, stdin=None, cwd=None, timeout=60, **variables):
     """Run a command that sees none of our keys, only PATH, HOME and the given variables."""
-    done = subprocess.run(args, input=stdin, cwd=cwd, capture_output=True, encoding="utf-8", timeout=timeout,
-                          env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], **variables})
-    if done.returncode:
+    name = " ".join(args[:3])
+    process = subprocess.Popen(args, cwd=cwd, stdin=None if stdin is None else subprocess.PIPE,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", start_new_session=True,
+                               env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], **variables})
+    try:
+        output, errors = process.communicate(stdin, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # Its own children too: they may hold the key.
+        os.killpg(process.pid, signal.SIGKILL)
+        process.communicate()
+        raise CommandFailed(f"{name} timed out") from None
+    if process.returncode:
         # Its output is not repeated: it could quote the request.
-        found = re.search(r"\(HTTP (\d{3})\)\s*$", done.stderr)
+        found = re.search(r"\(HTTP (\d{3})\)\s*$", errors)
         status = f", HTTP {found[1]}" if found else ""
-        raise CommandFailed(f"{' '.join(args[:3])} failed (exit {done.returncode}{status})", found and int(found[1]))
-    return done.stdout
+        raise CommandFailed(f"{name} failed (exit {process.returncode}{status})", found and int(found[1]))
+    return output
 
 
 def gh(args, stdin=None):
@@ -342,6 +352,8 @@ def create_repo(gh, run, request, workdir):
         return link
 
     kit, project, data = workdir / "kit.git", workdir / "project", workdir / "request.json"
+    copier_home, cache = workdir / "home", os.environ["HOME"]
+    copier_home.mkdir()
     data.write_text(json.dumps(request, indent=2, ensure_ascii=False), encoding="utf-8")
     # Bare, so that every branch comes along: KIT_REF may be on any of them.
     gh(["repo", "clone", KIT, str(kit), "--", "--bare"])
@@ -349,11 +361,14 @@ def create_repo(gh, run, request, workdir):
                "github_owner": OWNER, "request_file": data, "create_github_repo": "false"}
     kit_url = f"https://github.com/{KIT}.git"
     # Copier runs without the GitHub key. It gets the kit's real address, which the project records for
-    # `copier update`, and git reads the local copy instead.
+    # `copier update`, and git reads the local copy instead. Its HOME is thrown away, so that no setting it leaves
+    # there reaches the commands with the key; only uv's downloads are kept.
     run(["uvx", "--python", "3.12", COPIER, "copy", "--quiet", "--defaults", "--trust", "--vcs-ref", KIT_REF,
          *(part for name, value in answers.items() for part in ("--data", f"{name}={value}")),
          kit_url, str(project)],
-        timeout=300, UV_EXCLUDE_NEWER=PACKAGES_BEFORE, **git_setting(f"url.{kit}.insteadOf", kit_url))
+        timeout=300, HOME=str(copier_home), UV_CACHE_DIR=f"{cache}/.cache/uv",
+        UV_PYTHON_INSTALL_DIR=f"{cache}/.local/share/uv/python", UV_EXCLUDE_NEWER=PACKAGES_BEFORE,
+        **git_setting(f"url.{kit}.insteadOf", kit_url))
 
     key = {"GH_TOKEN": os.environ["GH_TOKEN"]}
     person = {f"GIT_{role}_{field}": value for role in ("AUTHOR", "COMMITTER")

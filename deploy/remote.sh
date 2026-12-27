@@ -134,5 +134,17 @@ if [[ ${INSTALL_OPENMETADATA:-false} == true ]]; then
   timeout --kill-after=15s 35m ansible-playbook deploy/ansible/install-openmetadata.yml "${limit[@]}"
 fi
 if [[ ${INSTALL_OPENMETADATA:-false} == true || ${INSTALL_REQUESTS:-false} == true ]]; then
-  timeout --kill-after=15s 10m ansible-playbook deploy/ansible/install-requests.yml "${limit[@]}"
+  # Read only here, not with the job's other secrets: this key can write to every repo, so no other command may get it.
+  if ! request_key=$(gcloud secrets versions access latest --secret=DEMO_REQUEST_GITHUB_TOKEN \
+    --project="$TF_VAR_project" --quiet 2> "$ssh_dir/request-key-error"); then
+    # Google answers PERMISSION_DENIED for a missing secret too. The playbook then says that it is skipped.
+    if ! grep -Eq 'NOT_FOUND|PERMISSION_DENIED' "$ssh_dir/request-key-error"; then
+      cat "$ssh_dir/request-key-error" >&2
+      exit 1
+    fi
+    request_key=
+  fi
+  if [[ -n "$request_key" ]]; then printf '::add-mask::%s\n' "$request_key"; fi
+  DEMO_REQUEST_GITHUB_TOKEN=$request_key timeout --kill-after=15s 10m \
+    ansible-playbook deploy/ansible/install-requests.yml "${limit[@]}"
 fi

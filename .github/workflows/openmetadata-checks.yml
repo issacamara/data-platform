@@ -66,6 +66,23 @@ jobs:
           sudo systemctl start data-requests.service
           # The next checks decide requests: the script must not act on them.
           sudo systemctl disable --now data-requests.timer
+      - name: Run the script's tools in the service's own sandbox
+        run: |
+          copier=$(sed -n 's/^COPIER = "\(.*\)"$/\1/p' deploy/compose/openmetadata/request-sync.py)
+          test -n "$copier"
+          # The installed unit with another command, so its sandbox settings stay in one place.
+          override=/run/systemd/system/data-requests.service.d
+          sudo mkdir -p "$override"
+          printf '%s\n' '[Service]' ExecStart= 'ExecStart=/usr/local/bin/gh --version' \
+            'ExecStart=/usr/bin/git --version' "ExecStart=/usr/local/bin/uvx --python 3.12 $copier --version" |
+            sudo tee "$override/tools.conf"
+          sudo systemctl daemon-reload
+          result=0
+          sudo systemctl start data-requests.service || result=$?
+          sudo journalctl --unit data-requests.service --no-pager
+          sudo rm "$override/tools.conf"
+          sudo systemctl daemon-reload
+          exit "$result"
       - name: Check the data request form
         run: python3 deploy/tests/request-flow.py form
       - name: Check the approval workflow

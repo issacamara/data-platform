@@ -70,7 +70,6 @@ jobs:
           INSTALL_ACCESS: ${{ inputs.install_access }}
           INSTALL_NIFI: ${{ inputs.install_nifi }}
           INSTALL_AIRFLOW: ${{ inputs.install_airflow }}
-          INSTALL_REQUESTS: ${{ inputs.install_requests }}
         run: |
           names=(SSH_PRIVATE_KEY)
           if [[ $INSTALL_CORE == true || $INSTALL_ANALYTICS == true || $INSTALL_ACCESS == true || $INSTALL_AIRFLOW == true ]]; then
@@ -79,7 +78,6 @@ jobs:
           if [[ $INSTALL_ACCESS == true ]]; then names+=(DEMO_ACCESS_PASSWORDS); fi
           if [[ $INSTALL_NIFI == true ]]; then names+=(DEMO_NIFI_SECRETS); fi
           if [[ $INSTALL_ANALYTICS == true ]]; then names+=(DEMO_CATALOG_SECRETS); fi
-          if [[ $INSTALL_REQUESTS == true ]]; then names+=('DEMO_REQUEST_GITHUB_TOKEN?'); fi
           bash deploy/fetch-secrets.sh "$GCP_PROJECT" "${names[@]}"
       - name: Open SSH and bootstrap Docker
         env:

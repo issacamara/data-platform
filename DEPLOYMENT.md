@@ -30,7 +30,7 @@ The GitHub lifecycle service account can access the state bucket and inspect, st
 
 ### Secrets live in Secret Manager
 
-`SSH_PRIVATE_KEY`, `TF_PLAN_PASSPHRASE`, `DEMO_DATABASE_PASSWORDS`, `DEMO_ACCESS_PASSWORDS`, `DEMO_NIFI_SECRETS`, `DEMO_CATALOG_SECRETS`, `DEMO_OZONE_SECRETS`, `DEMO_PRODUCT_SECRETS` and the optional `DEMO_REQUEST_GITHUB_TOKEN` are Secret Manager secrets in the demo project, not GitHub secrets. [`infra/gcp/bootstrap`](infra/gcp/bootstrap/main.tf) creates the empty secrets and grants `roles/secretmanager.secretAccessor` per service account. Workflows read them with [`deploy/fetch-secrets.sh`](deploy/fetch-secrets.sh) after the GCP login. GitHub keeps only the non-secret variables.
+`SSH_PRIVATE_KEY`, `TF_PLAN_PASSPHRASE`, `DEMO_DATABASE_PASSWORDS`, `DEMO_ACCESS_PASSWORDS`, `DEMO_NIFI_SECRETS`, `DEMO_CATALOG_SECRETS`, `DEMO_OZONE_SECRETS` and `DEMO_PRODUCT_SECRETS` are Secret Manager secrets in the demo project, not GitHub secrets. [`infra/gcp/bootstrap`](infra/gcp/bootstrap/main.tf) creates the empty secrets and grants `roles/secretmanager.secretAccessor` per service account. Workflows read them with [`deploy/fetch-secrets.sh`](deploy/fetch-secrets.sh) after the GCP login. GitHub keeps only the non-secret variables.
 
 Enable the API and add each value once. Terraform never writes values, so they stay out of state:
 
@@ -286,11 +286,13 @@ Every 5 minutes, `data-requests.timer` on `dp-openmetadata` runs [`request-sync.
 Before the first use, set `KIT_REF` in the script to the commit of the released data product kit. The current value has no `request_file` question yet.
 
 1. Create a fine-grained personal access token on the account that owns the repos, with access to **all repositories**, because it must reach the ones it creates. Repository permissions: **Administration**, **Contents**, **Workflows**, **Issues**, **Environments** and **Variables** read and write, **Metadata** read.
-2. Apply `infra/gcp/bootstrap`, which creates the empty secret `DEMO_REQUEST_GITHUB_TOKEN`. Only the bootstrap account can read it.
+2. Apply `infra/gcp/bootstrap`, which creates the empty secret `DEMO_REQUEST_GITHUB_TOKEN`. Only the bootstrap account can read it. Unlike the other secrets, [`remote.sh`](deploy/remote.sh) reads it just before installing the script, so no other step or command of the job receives it.
 3. Add the token as is, not as JSON, without showing it: `read -rs TOKEN; printf '%s' "$TOKEN" | gcloud secrets versions add DEMO_REQUEST_GITHUB_TOKEN --data-file=- --project "$PROJECT"; unset TOKEN`.
 4. Run **Demo platform → deploy**, or `bootstrap-demo.yml` with `install_requests=true` when OpenMetadata is already installed. Do the same after replacing the token.
 
 This token can write to every repo of the account. On the VM it is in `/etc/data-requests`, readable by root only, so it is also in the snapshots of the boot disk. systemd hands it to the script, which runs as its own temporary user. To cut access, revoke the token on GitHub.
+
+Copier, which generates the project, gets no key but runs as the same system user as the script, so malicious code in it or in the kit could still read the keys. This is accepted for the demo, with pinned versions. The remedy is to generate projects in a separate service that has no credentials.
 
 On the VM, `systemctl list-timers data-requests.timer` shows the next run and `sudo journalctl -u data-requests` what each run did. A run with a failed request ends as failed, and the next one tries again. A name conflict means that `dp-<area>-<name>` exists and was not created for this request: the script leaves it alone. To pause, run `sudo systemctl disable --now data-requests.timer`; the next deploy turns it back on.
 

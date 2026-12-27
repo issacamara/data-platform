@@ -6,10 +6,21 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+REQUEST_KEY = "owner-wide-key"
+# Every simulated command first reports whether the request script's GitHub key reached it.
+SPY = f"""if [[ "$(env) $*" == *{REQUEST_KEY}* ]]; then echo "${{0##*/}} $*" >> "$SEEN"; fi
+echo "${{0##*/}}" >> "$CALLED"
+"""
 ROLES = "postgres ozone hive spark ranger trino nifi openmetadata airflow".split()
 GCLOUD = """#!/bin/bash
 set -eu
 if [[ $1 = auth ]]; then echo token; exit; fi
+if [[ $1 = secrets ]]; then
+  [[ $* = *--secret=DEMO_REQUEST_GITHUB_TOKEN* ]]
+  if grep -q ERROR "$REQUEST_KEY_FILE"; then cat "$REQUEST_KEY_FILE" >&2; exit 1; fi
+  cat "$REQUEST_KEY_FILE"
+  exit
+fi
 if [[ $2 = firewall-rules ]]; then
   [[ $3 = create || $3 = delete ]]
   exit
@@ -98,7 +109,7 @@ esac
 
 class TestLifecycle(unittest.TestCase):
     def run_action(self, action, running="", fail="", legacy=False, absent=False, seed=(),
-                   partial=(), snap_status="READY", ok=None, fresh=False, om_only=False):
+                   partial=(), snap_status="READY", ok=None, fresh=False, om_only=False, request_key=REQUEST_KEY):
         roles = [r for r in ROLES if not (legacy and r == "openmetadata")]
         with tempfile.TemporaryDirectory() as tmp:
             stubs = {
@@ -115,10 +126,15 @@ class TestLifecycle(unittest.TestCase):
             }
             for name, body in stubs.items():
                 path = Path(tmp, name)
-                path.write_text(body)
+                shebang, rest = body.split("\n", 1)
+                path.write_text(f"{shebang}\n{SPY}{rest}")
                 path.chmod(0o755)
             trace = Path(tmp, "trace")
             trace.touch()
+            seen, called = Path(tmp, "seen"), Path(tmp, "called")
+            seen.touch()
+            called.touch()
+            Path(tmp, "request-key").write_text(request_key + "\n")
             gone = roles if absent is True else absent or ()
             Path(tmp, "absent").write_text("".join(f"{r}\n" for r in gone))
             # A seeded set holds a boot and data snapshot per role; a partial one only the boot snapshots.
@@ -133,12 +149,14 @@ class TestLifecycle(unittest.TestCase):
                 "test",
             )
             env.update(PATH=tmp + ":" + os.environ["PATH"], RUNNER_TEMP=tmp, TRACE=str(trace),
+                       SEEN=str(seen), CALLED=str(called), REQUEST_KEY_FILE=str(Path(tmp, "request-key")),
                        RUNNING=running, FAIL_STAGE=fail, LEGACY="yes" if legacy else "no",
                        ABSENT=str(Path(tmp, "absent")), SNAPSHOTS=str(Path(tmp, "snapshots")),
                        SNAP_STATUS=snap_status, FRESH=str(fresh).lower(),
                        OPENMETADATA_ONLY=str(om_only).lower())
             result = subprocess.run(["/bin/bash", "deploy/lifecycle.sh", action], cwd=ROOT, env=env)
             self.assertEqual(result.returncode == 0, ok if ok is not None else not fail)
+            self.saw_key, self.called = seen.read_text().splitlines(), set(called.read_text().split())
             return trace.read_text().splitlines()
 
     def test_cold_start(self):
@@ -266,6 +284,28 @@ class TestLifecycle(unittest.TestCase):
         self.assertEqual([s for s in steps if s.startswith("start-services ")], [
             "start-services postgres", "start-services openmetadata"])
 
+    def test_only_the_request_playbook_gets_the_github_key(self):
+        for case in ({}, {"om_only": True}):
+            with self.subTest(case):
+                steps = self.run_action("deploy", absent=True, **case)
+                self.assertIn("install-requests.yml", steps)
+                command, = self.saw_key
+                self.assertRegex(command, r"^timeout .* ansible-playbook deploy/ansible/install-requests\.yml ")
+                self.assertLessEqual({"gcloud", "terraform", "ansible-playbook", "curl", "timeout"}, self.called)
+        # Values read there reach every later step of the job.
+        for path in [*ROOT.glob(".github/workflows/*.yml"), ROOT / "deploy/lifecycle.sh"]:
+            if path.name != "openmetadata-checks.yml":
+                self.assertNotIn("DEMO_REQUEST_GITHUB_TOKEN", path.read_text(), path.name)
+
+    def test_request_key_not_configured(self):
+        for error, ok in (("NOT_FOUND", True), ("PERMISSION_DENIED", True), ("UNAVAILABLE", False)):
+            with self.subTest(error):
+                steps = self.run_action("deploy", absent=True, om_only=True, ok=ok,
+                                        request_key=f"ERROR: (gcloud.secrets.versions.access) {error}: no")
+                # Without a key the playbook says that it is skipped; an outage must not pass for a missing key.
+                self.assertEqual("install-requests.yml" in steps, ok)
+                self.assertEqual(self.saw_key, [])
+
     def test_openmetadata_only_refuses_to_narrow_a_full_stack(self):
         for case in ({"running": "all"}, {"absent": True, "seed": ("20260101t000000",)}):
             with self.subTest(case):
@@ -277,32 +317,6 @@ class TestLifecycle(unittest.TestCase):
             "start dp-airflow", "stop-services airflow", "stop-services ozone", "stop dp-ozone", "stop dp-airflow",
         ])
         self.assertEqual(len([s for s in steps if s.startswith("snapshot dp-")]), 16)
-
-
-class TestFetchSecrets(unittest.TestCase):
-    def fetch(self, error, *names):
-        with tempfile.TemporaryDirectory() as tmp:
-            gcloud = Path(tmp, "gcloud")
-            gcloud.write_text("#!/bin/bash\n"
-                              'if [[ "$*" == *--secret=SET* ]]; then echo value; exit 0; fi\n'
-                              f'echo "ERROR: (gcloud.secrets.versions.access) {error}: no" >&2; exit 1\n')
-            gcloud.chmod(0o755)
-            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "GITHUB_ENV": f"{tmp}/env"}
-            Path(tmp, "env").touch()
-            result = subprocess.run(["/bin/bash", "deploy/fetch-secrets.sh", "project", *names], cwd=ROOT, env=env,
-                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
-            return result.returncode, result.stdout, Path(tmp, "env").read_text()
-
-    def test_optional_secret(self):
-        for error in ("NOT_FOUND", "PERMISSION_DENIED"):
-            code, output, env = self.fetch(error, "KEY?", "SET")
-            self.assertEqual(code, 0)
-            self.assertIn("Optional secret KEY is not configured", output)
-            self.assertNotIn("KEY", env)
-            self.assertIn("SET<<", env)
-            self.assertEqual(self.fetch(error, "KEY")[0], 1)
-        self.assertEqual(self.fetch("UNAVAILABLE", "KEY?")[0], 1)
-        self.assertIn("SET<<", self.fetch("", "SET?")[2])
 
 
 if __name__ == "__main__":

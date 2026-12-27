@@ -9,6 +9,7 @@ import runpy
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 import urllib.error
 from datetime import datetime, timedelta, timezone
@@ -462,19 +463,20 @@ class RepoTest(unittest.TestCase):
                 "git checkout -q -B main\ngit add -A\ngit commit -q -m 'chore: generated'\nEND\n")
             for tool in tools.iterdir():
                 tool.chmod(0o755)
-            process, calls = subprocess.run, []
+            popen, calls = subprocess.Popen, []
 
             def recorded(args, **options):
-                calls.append((args, options["env"]))
-                return process(args, **options)
+                if "env" in options:  # not this test's own commands
+                    calls.append((args, options["env"]))
+                return popen(args, **options)
 
             def log():
-                return process(["git", "-C", str(remote), "log", "--format=%s", "main"], check=True,
+                return subprocess.run(["git", "-C", str(remote), "log", "--format=%s", "main"], check=True,
                                stdout=subprocess.PIPE, encoding="utf-8").stdout.splitlines()
 
             request, hub = SYNC["to_request"](product()), Hub()
             variables = {"PATH": f"{tools}:{os.environ['PATH']}", "HOME": str(home)}
-            with mock.patch.dict(os.environ, variables), mock.patch("subprocess.run", recorded):
+            with mock.patch.dict(os.environ, variables), mock.patch("subprocess.Popen", recorded):
                 self.assertEqual(SYNC["create_repo"](hub.gh, SYNC["run"], request, work), self.link)
                 message, = log()
                 self.assertIn("req-1", message)
@@ -495,6 +497,11 @@ class RepoTest(unittest.TestCase):
             self.assertEqual(keys, {"uvx --python": False, "bash deploy/scripts/create_github_repo.sh": True,
                                     "git commit": False, "git push": True})
             self.assertNotIn("github-key", (work / "project/.git/config").read_text())
+            # What copier leaves in its HOME is gone before the next run, and out of sight of the commands with the key.
+            homes = [environment["HOME"] for _, environment in calls[:4]]
+            self.assertEqual(homes, [str(work / "home"), str(home), str(home), str(home)])
+            self.assertEqual(calls[0][1]["UV_CACHE_DIR"], f"{home}/.cache/uv")
+            self.assertEqual(calls[0][1]["UV_PYTHON_INSTALL_DIR"], f"{home}/.local/share/uv/python")
 
 
 class Answer(io.BytesIO):
@@ -531,7 +538,7 @@ class ClientTest(unittest.TestCase):
     def test_openmetadata_down(self):
         output = io.StringIO()
         with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("refused")), \
-                mock.patch("subprocess.run") as gh, mock.patch.dict(os.environ, {"OM_TOKEN": "secret"}), \
+                mock.patch("subprocess.Popen") as gh, mock.patch.dict(os.environ, {"OM_TOKEN": "secret"}), \
                 contextlib.redirect_stdout(output), self.assertRaises(SystemExit) as stopped:
             runpy.run_path(str(SCRIPT), run_name="__main__")
         self.assertEqual(stopped.exception.code, 1)
@@ -539,14 +546,34 @@ class ClientTest(unittest.TestCase):
         self.assertNotIn("secret", output.getvalue())
 
     def test_gh_gets_text_on_standard_input(self):
-        done = subprocess.CompletedProcess([], 1, "", "secret text")
-        with mock.patch("subprocess.run", return_value=done) as process, \
+        done = mock.Mock(returncode=1, **{"communicate.return_value": ("", "secret text")})
+        with mock.patch("subprocess.Popen", return_value=done) as process, \
                 mock.patch.dict(os.environ, {"GH_TOKEN": "key", "OM_TOKEN": "secret"}):
             with self.assertRaisesRegex(RuntimeError, r"^gh issue create failed \(exit 1\)$"):
                 SYNC["gh"](["issue", "create"], "body")
         self.assertEqual(process.call_args.args[0], ["gh", "issue", "create"])
-        self.assertEqual(process.call_args.kwargs["input"], "body")
+        self.assertEqual(done.communicate.call_args.args, ("body",))
         self.assertEqual(set(process.call_args.kwargs["env"]), {"PATH", "HOME", "GH_TOKEN"})
+
+    def test_timeout_stops_the_whole_family(self):
+        with tempfile.TemporaryDirectory() as folder:
+            pid = Path(folder, "pid")
+            script = Path(folder, "script")
+            script.write_text(f"sleep 60 &\necho $! > {pid}\nwait\n")
+            started = time.monotonic()
+            with self.assertRaises(SYNC["CommandFailed"]) as failure:
+                SYNC["run"](["bash", str(script), "--", "request text"], timeout=2)
+            self.assertEqual(str(failure.exception), f"bash {script} -- timed out")
+            self.assertLess(time.monotonic() - started, 30)
+            grandchild = int(pid.read_text())
+            for _ in range(50):
+                try:
+                    os.kill(grandchild, 0)
+                except ProcessLookupError:
+                    return
+                time.sleep(0.1)
+            os.kill(grandchild, 9)
+            self.fail("the grandchild is still running")
 
 
 if __name__ == "__main__":
