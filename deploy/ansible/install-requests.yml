@@ -1,0 +1,160 @@
+---
+- name: Install the script that turns decided data requests into GitHub projects
+  hosts: openmetadata
+  gather_facts: false
+  become: true
+  vars:
+    github_key: "{{ lookup('ansible.builtin.env', 'DEMO_REQUEST_GITHUB_TOKEN') }}"
+    keys: /etc/data-requests
+    api: http://127.0.0.1:8585/api/v1
+    archives:
+      # gh 2.48 or later: the script uses `gh api --slurp`.
+      - name: gh
+        url: https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_amd64.tar.gz
+        sha256: 1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d
+        folder: gh_2.106.1_linux_amd64/bin
+        commands: [gh]
+      - name: uv
+        url: https://github.com/astral-sh/uv/releases/download/0.13.10/uv-x86_64-unknown-linux-gnu.tar.gz
+        sha256: bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
+        folder: uv-x86_64-unknown-linux-gnu
+        commands: [uv, uvx]
+  tasks:
+    - name: Say that data requests do not reach GitHub
+      when: github_key | length == 0
+      ansible.builtin.debug:
+        msg: >-
+          Skipped: DEMO_REQUEST_GITHUB_TOKEN is not configured, so decided data requests do not reach GitHub.
+          See "Data requests" in DEPLOYMENT.md.
+
+    - name: Stop here without a GitHub key
+      when: github_key | length == 0
+      ansible.builtin.meta: end_play
+
+    - name: Install git
+      ansible.builtin.apt:
+        name: git
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Create the root-only key directory
+      ansible.builtin.file:
+        path: "{{ keys }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Download the pinned GitHub CLI and uv
+      ansible.builtin.get_url:
+        url: "{{ item.url }}"
+        checksum: "sha256:{{ item.sha256 }}"
+        dest: "/opt/platform/{{ item.name }}.tar.gz"
+        mode: '0644'
+      loop: "{{ archives }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: download
+      until: download is succeeded
+      retries: 3
+      delay: 5
+
+    - name: Unpack them for every user
+      ansible.builtin.command:
+        argv: "{{ ['tar', '-xzf', '/opt/platform/' ~ item.name ~ '.tar.gz', '-C', '/usr/local/bin', '--no-same-owner',
+                   '--strip-components=' ~ (item.folder.split('/') | length)]
+                  + (item.commands | map('regex_replace', '^', item.folder ~ '/') | list) }}"
+      loop: "{{ archives }}"
+      loop_control:
+        label: "{{ item.name }}"
+      changed_when: false
+
+    - name: Open short-lived OpenMetadata session
+      ansible.builtin.uri:
+        url: "{{ api }}/users/login"
+        method: POST
+        body_format: json
+        body:
+          email: om-admin@open-metadata.org
+          password: "{{ 'Admin1234567' | b64encode }}"  # fixed demo login, as in install-openmetadata.yml
+      register: login
+      no_log: true
+
+    - name: Find the script's bot
+      ansible.builtin.uri:
+        url: "{{ api }}/users/name/request-sync"
+        headers:
+          Authorization: "Bearer {{ login.json.accessToken }}"
+      register: bot
+      no_log: true
+
+    - name: Read the bot's token
+      ansible.builtin.uri:
+        url: "{{ api }}/users/token/{{ bot.json.id }}"
+        headers:
+          Authorization: "Bearer {{ login.json.accessToken }}"
+      register: bot_token
+      no_log: true
+
+    - name: Write both keys for root only
+      ansible.builtin.copy:
+        dest: "{{ keys }}/{{ item.name }}"
+        content: "{{ item.value }}"
+        owner: root
+        group: root
+        mode: '0600'
+      loop:
+        - {name: github-token, value: "{{ github_key }}"}
+        - {name: openmetadata-token, value: "{{ bot_token.json.JWTToken }}"}
+      no_log: true
+
+    - name: Install the script
+      ansible.builtin.copy:
+        src: ../compose/openmetadata/request-sync.py
+        dest: /opt/platform/request-sync.py
+        mode: '0644'
+
+    - name: Describe the service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/data-requests.service
+        mode: '0644'
+        # DynamicUser: not root, with a private /tmp. HOME sends what gh, uv and copier keep to the cache directory.
+        content: |
+          [Unit]
+          Description=Create GitHub projects and issues for decided data requests
+          Wants=network-online.target
+          After=network-online.target docker.service
+
+          [Service]
+          Type=oneshot
+          DynamicUser=yes
+          ProtectSystem=strict
+          CacheDirectory=data-requests
+          Environment=HOME=%C/data-requests
+          LoadCredential=github-token:{{ keys }}/github-token
+          LoadCredential=openmetadata-token:{{ keys }}/openmetadata-token
+          ExecStart=/bin/sh -euc 'GH_TOKEN=$$(cat %d/github-token); OM_TOKEN=$$(cat %d/openmetadata-token); \
+            export GH_TOKEN OM_TOKEN; exec /usr/bin/python3 /opt/platform/request-sync.py'
+          TimeoutStartSec=10min
+
+    - name: Describe the timer
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/data-requests.timer
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Handle decided data requests every 5 minutes
+
+          [Timer]
+          OnBootSec=5min
+          OnUnitInactiveSec=5min
+
+          [Install]
+          WantedBy=timers.target
+
+    - name: Start the timer
+      ansible.builtin.systemd_service:
+        name: data-requests.timer
+        daemon_reload: true
+        enabled: true
+        state: started

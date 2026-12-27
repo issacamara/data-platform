@@ -30,7 +30,7 @@ The GitHub lifecycle service account can access the state bucket and inspect, st
 
 ### Secrets live in Secret Manager
 
-`SSH_PRIVATE_KEY`, `TF_PLAN_PASSPHRASE`, `DEMO_DATABASE_PASSWORDS`, `DEMO_ACCESS_PASSWORDS`, `DEMO_NIFI_SECRETS`, `DEMO_CATALOG_SECRETS`, `DEMO_OZONE_SECRETS` and `DEMO_PRODUCT_SECRETS` are Secret Manager secrets in the demo project, not GitHub secrets. [`infra/gcp/bootstrap`](infra/gcp/bootstrap/main.tf) creates the empty secrets and grants `roles/secretmanager.secretAccessor` per service account. Workflows read them with [`deploy/fetch-secrets.sh`](deploy/fetch-secrets.sh) after the GCP login. GitHub keeps only the non-secret variables.
+`SSH_PRIVATE_KEY`, `TF_PLAN_PASSPHRASE`, `DEMO_DATABASE_PASSWORDS`, `DEMO_ACCESS_PASSWORDS`, `DEMO_NIFI_SECRETS`, `DEMO_CATALOG_SECRETS`, `DEMO_OZONE_SECRETS`, `DEMO_PRODUCT_SECRETS` and the optional `DEMO_REQUEST_GITHUB_TOKEN` are Secret Manager secrets in the demo project, not GitHub secrets. [`infra/gcp/bootstrap`](infra/gcp/bootstrap/main.tf) creates the empty secrets and grants `roles/secretmanager.secretAccessor` per service account. Workflows read them with [`deploy/fetch-secrets.sh`](deploy/fetch-secrets.sh) after the GCP login. GitHub keeps only the non-secret variables.
 
 Enable the API and add each value once. Terraform never writes values, so they stay out of state:
 
@@ -279,6 +279,21 @@ A stack that still has a `dp-catalog` VM cannot be upgraded in place: the new VM
 Back up this directory alongside PostgreSQL. It holds the DB login, JWT signing keys, and Fernet encryption key.
 
 The installer migrates a dedicated PostgreSQL database, starts OpenMetadata against private OpenSearch, and runs a one-shot Trino metadata scan with the existing Ranger analyst login. It checks search for `trino.lakehouse.install.allowed`. Redeploy to refresh metadata. Start checks that the server and search are healthy before releasing Airflow.
+### Data requests
+
+Every 5 minutes, `data-requests.timer` on `dp-openmetadata` runs [`request-sync.py`](deploy/compose/openmetadata/request-sync.py). For each decided data request it creates the GitHub project, if the product is new, and opens an issue. It needs a GitHub key. Without one, the deploy skips this part, says so, and changes nothing.
+
+Before the first use, set `KIT_REF` in the script to the commit of the released data product kit. The current value has no `request_file` question yet.
+
+1. Create a fine-grained personal access token on the account that owns the repos, with access to **all repositories**, because it must reach the ones it creates. Repository permissions: **Administration**, **Contents**, **Workflows**, **Issues**, **Environments** and **Variables** read and write, **Metadata** read.
+2. Apply `infra/gcp/bootstrap`, which creates the empty secret `DEMO_REQUEST_GITHUB_TOKEN`. Only the bootstrap account can read it.
+3. Add the token as is, not as JSON, without showing it: `read -rs TOKEN; printf '%s' "$TOKEN" | gcloud secrets versions add DEMO_REQUEST_GITHUB_TOKEN --data-file=- --project "$PROJECT"; unset TOKEN`.
+4. Run **Demo platform → deploy**, or `bootstrap-demo.yml` with `install_requests=true` when OpenMetadata is already installed. Do the same after replacing the token.
+
+This token can write to every repo of the account. On the VM it is in `/etc/data-requests`, readable by root only, so it is also in the snapshots of the boot disk. systemd hands it to the script, which runs as its own temporary user. To cut access, revoke the token on GitHub.
+
+On the VM, `systemctl list-timers data-requests.timer` shows the next run and `sudo journalctl -u data-requests` what each run did. A run with a failed request ends as failed, and the next one tries again. A name conflict means that `dp-<area>-<name>` exists and was not created for this request: the script leaves it alone. To pause, run `sudo systemctl disable --now data-requests.timer`; the next deploy turns it back on.
+
 ### Data product quality jobs
 
 Set the `DEMO_CATALOG_SECRETS` JSON Secret Manager secret with `OPENMETADATA_USER` and `OPENMETADATA_PASSWORD`. Use the active OpenMetadata login. For the existing OpenMetadata demo admin, use `om-admin@open-metadata.org` and `Admin1234567`. Spark stores these credentials in its root-only `/opt/platform/.env`.

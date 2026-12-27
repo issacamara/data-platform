@@ -6,7 +6,9 @@ import json
 import os
 import re
 import runpy
+import shutil
 import subprocess
+import tempfile
 import unittest
 import urllib.error
 from datetime import datetime, timedelta, timezone
@@ -18,6 +20,9 @@ SYNC = runpy.run_path(str(SCRIPT))
 NOW = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
 REPO = "https://github.com/issacamara/dp-telecom-churn"
 ISSUE = "https://github.com/issacamara/dp-telecom-churn/issues/7"
+KIT = "https://github.com/issacamara/data-product-kit.git"
+NEW = "issacamara/dp-customer-churn_rate"
+NASTY = "$(id) `x` @someone # title\r@someone\n````\n@someone <!-- -->"
 
 
 def rows(*columns_and_cells):
@@ -246,8 +251,10 @@ class SyncTest(unittest.TestCase):
                 om, gh = OM(value), GH()
                 om.teams["Retention"] = {"data-governor"}
                 failed, output = run(om, gh)
-                self.assertEqual((failed, gh.calls, om.writes), (1, [], []))
+                self.assertEqual((failed, gh.calls), (1, []))
                 self.assertIn("not decided by the Data Governance Office", output)
+                # Reported once: the next run finds nothing ready.
+                self.assertEqual(om.writes, [("req-1", "readyForReview", ["No"])])
 
     def test_ready_is_reset(self):
         def at(status, minutes):
@@ -283,9 +290,8 @@ class SyncTest(unittest.TestCase):
             self.assertEqual((om.writes, gh.calls), ([], []))
 
     def test_text_is_inert(self):
-        nasty = "$(id) `x` @someone # title\r@someone\n````\n@someone <!-- -->"
-        metrics = rows(["Table", "What is checked", "Dimension", "Target"], ["churn_monthly", nasty, nasty, nasty])
-        om, gh = OM(product("Archived", decisionSupported=nasty, consumers=nasty, qualityMetrics=metrics)), GH()
+        metrics = rows(["Table", "What is checked", "Dimension", "Target"], ["churn_monthly", NASTY, NASTY, NASTY])
+        om, gh = OM(product("Archived", decisionSupported=NASTY, consumers=NASTY, qualityMetrics=metrics)), GH()
         failed, output = run(om, gh)
         self.assertEqual(failed, 0)
         for args, _ in gh.calls:
@@ -304,6 +310,191 @@ class SyncTest(unittest.TestCase):
 
         self.assertEqual(run(om, down)[0], 1)
         self.assertEqual(om.writes, [])
+
+
+class Hub:
+    """GitHub, and the commands that create a project. `crash` stops the script after that command."""
+
+    def __init__(self, commits=None, crash=None):
+        # Commit messages newest first; None when the repo does not exist.
+        self.commits, self.crash = commits, crash
+        self.commands, self.issues, self.sent, self.local = [], [], None, None
+
+    def gh(self, args, stdin=None):
+        self.commands.append((["gh", *args], {}))
+        failed = SYNC["CommandFailed"]
+        if args[0] == "api" and "/issues?" in args[-1]:
+            return json.dumps([self.issues])
+        if args[0] == "api":
+            if self.commits is None:
+                raise failed("gh api failed", 404)
+            if "/commits?" not in args[-1]:
+                return "[{}]"
+            if not self.commits:
+                raise failed("gh api failed", 409)
+            return json.dumps([[{"commit": {"message": message}} for message in self.commits]])
+        if args[:2] == ["issue", "create"]:
+            self.issues.append({"html_url": ISSUE, "body": stdin})
+            return ISSUE + "\n"
+        return ""
+
+    def run(self, args, stdin=None, cwd=None, timeout=60, **variables):
+        self.commands.append((args, variables))
+        if args[0] == "uvx":
+            data = next(arg for arg in args if arg.startswith("request_file=")).split("=", 1)[1]
+            self.sent = json.loads(Path(data).read_text(encoding="utf-8"))
+            assert not data.startswith(args[-1]), "request.json is inside the project"
+            Path(args[-1]).mkdir()
+        elif args[0] == "bash":
+            self.commits = self.commits or []
+        elif args[:2] == ["git", "commit"]:
+            self.local = args[args.index("--message") + 1]
+        elif args[:2] == ["git", "push"]:
+            assert self.commits == [], "pushed over existing commits"
+            self.commits = [self.local]
+        if self.crash == args[0] or self.crash == args[1]:
+            self.crash = None
+            raise SystemExit("stopped")
+        return ""
+
+    def create(self, request):
+        with tempfile.TemporaryDirectory() as workdir:
+            return SYNC["create_repo"](self.gh, self.run, request, Path(workdir))
+
+    def named(self, *start):
+        return [args for args, _ in self.commands if args[:len(start)] == list(start)]
+
+
+@mock.patch.dict(os.environ, {"GH_TOKEN": "github-key", "OM_TOKEN": "catalog-key"})
+class RepoTest(unittest.TestCase):
+    link = f"https://github.com/{NEW}"
+    saved = [("req-1", "repository", link), ("req-1", "requestIssue", ISSUE)]
+
+    def test_new_repo(self):
+        om, hub = OM(product()), Hub()
+        self.assertEqual(run(om, hub.gh, hub.create)[0], 0)
+        copier, = hub.named("uvx")
+        answers = [copier[i + 1] for i, arg in enumerate(copier) if arg == "--data"]
+        self.assertEqual({answer.split("=")[0]: answer.split("=")[1] for answer in answers
+                          if not answer.startswith("request_file=")},
+                         {"domain": "customer", "product": "churn_rate", "consumer_group": "grp_retention",
+                          "github_owner": "issacamara", "create_github_repo": "false"})
+        self.assertEqual(len(answers), 6)
+        self.assertEqual(copier[copier.index("--vcs-ref") + 1], SYNC["KIT_REF"])
+        self.assertRegex(SYNC["KIT_REF"], "^[0-9a-f]{40}$")
+        self.assertEqual(hub.sent, SYNC["to_request"](product()))
+        message, = hub.commits
+        self.assertIn("req-1", message)
+        self.assertIn("[skip ci]", message)
+        push, = hub.named("git", "push")
+        self.assertEqual(push[-2:], [f"https://github.com/{NEW}.git", "main"])
+        self.assertFalse([arg for arg in push if "force" in arg or arg.startswith("+")])
+        self.assertEqual((om.writes, len(hub.issues)), (self.saved, 1))
+
+    def test_repo_without_commits(self):
+        om, hub = OM(product()), Hub(commits=[])
+        self.assertEqual(run(om, hub.gh, hub.create)[0], 0)
+        self.assertEqual((len(hub.commits), om.writes), (1, self.saved))
+
+    def test_repo_of_this_request(self):
+        om, hub = OM(product()), Hub(["feat: silver", "chore: create data request req-1 [skip ci]"])
+        self.assertEqual(run(om, hub.gh, hub.create)[0], 0)
+        self.assertEqual((hub.named("uvx"), hub.named("bash"), hub.named("git")), ([], [], []))
+        self.assertEqual(om.writes, self.saved)
+
+    def test_repo_of_someone_else(self):
+        for commits in (["Initial commit"], ["mentions req-1", "Initial commit"],
+                        ["chore: create data request req-10 [skip ci]"]):
+            with self.subTest(commits):
+                om, hub = OM(product()), Hub(list(commits))
+                failed, output = run(om, hub.gh, hub.create)
+                self.assertEqual((failed, om.writes, hub.issues, hub.commits), (1, [], [], commits))
+                self.assertIn("name conflict", output)
+                self.assertEqual({args[:2][1] for args, _ in hub.commands}, {"api"})
+
+    def test_github_down_is_not_a_missing_repo(self):
+        for status in (None, 403, 500, 409):
+            om, hub = OM(product()), Hub()
+            hub.gh = mock.Mock(side_effect=SYNC["CommandFailed"]("gh api failed", status))
+            self.assertEqual(run(om, hub.gh, hub.create)[0], 1)
+            self.assertEqual((hub.commands, om.writes), ([], []))
+
+    def test_crash_then_next_run(self):
+        # "push" is a crash after the push, before the link is saved.
+        for step in ("uvx", "bash", "commit", "push"):
+            with self.subTest(step):
+                om, hub = OM(product()), Hub(crash=step)
+                with self.assertRaises(SystemExit):
+                    run(om, hub.gh, hub.create)
+                self.assertEqual(om.writes, [])
+                self.assertEqual(run(om, hub.gh, hub.create)[0], 0)
+                self.assertEqual((len(hub.commits), len(hub.issues), om.writes), (1, 1, self.saved))
+                self.assertEqual(len(hub.named("git", "push")), 1)
+
+    def test_no_request_text_reaches_a_command(self):
+        columns = rows(["Table", "Column", "Meaning or calculation", "Classification"],
+                       ["churn_monthly", "churn_rate", NASTY, "Internal"])
+        metrics = rows(["Table", "What is checked", "Dimension", "Target"], ["churn_monthly", NASTY, NASTY, NASTY])
+        value = product(decisionSupported=NASTY, consumers=NASTY, goldColumns=columns, qualityMetrics=metrics,
+                        goldTables=rows(["Table", "One row per"], ["churn_monthly", NASTY]))
+        value["owners"] = [{"type": "user", "name": NASTY}]
+        hub = Hub()
+        failed, output = run(OM(value), hub.gh, hub.create)
+        self.assertEqual((failed, hub.sent["consumers"]), (0, NASTY))
+        self.assertNotIn("someone", output)
+        for args, variables in hub.commands:
+            for given in [*args, *variables.values()]:
+                self.assertNotIn("someone", given)
+
+    def test_real_git_and_what_each_command_receives(self):
+        """Real git against a local folder in place of GitHub; gh and uvx are small stand-ins."""
+        with tempfile.TemporaryDirectory() as folder:
+            home, tools, work = (Path(folder, name) for name in ("home", "tools", "work"))
+            for path in (home, tools, work, home / "issacamara"):
+                path.mkdir()
+            remote = home / "issacamara/dp-customer-churn_rate.git"
+            (home / ".gitconfig").write_text(f'[url "{home}/issacamara/"]\n\tinsteadOf = https://github.com/issacamara/\n')
+            (tools / "gh").write_text("#!/bin/sh\nexit 0\n")
+            (tools / "uvx").write_text(
+                "#!/bin/bash\nset -e\nproject=${!#}\nmkdir -p $project/deploy/scripts\ncd $project\ngit init -q\n"
+                "cat > deploy/scripts/create_github_repo.sh <<'END'\n"
+                f"[ -d {remote} ] || git init -q --bare {remote}\n"
+                "git checkout -q -B main\ngit add -A\ngit commit -q -m 'chore: generated'\nEND\n")
+            for tool in tools.iterdir():
+                tool.chmod(0o755)
+            process, calls = subprocess.run, []
+
+            def recorded(args, **options):
+                calls.append((args, options["env"]))
+                return process(args, **options)
+
+            def log():
+                return process(["git", "-C", str(remote), "log", "--format=%s", "main"], check=True,
+                               stdout=subprocess.PIPE, encoding="utf-8").stdout.splitlines()
+
+            request, hub = SYNC["to_request"](product()), Hub()
+            variables = {"PATH": f"{tools}:{os.environ['PATH']}", "HOME": str(home)}
+            with mock.patch.dict(os.environ, variables), mock.patch("subprocess.run", recorded):
+                self.assertEqual(SYNC["create_repo"](hub.gh, SYNC["run"], request, work), self.link)
+                message, = log()
+                self.assertIn("req-1", message)
+
+                # A repo that got other commits after the check: the push must not replace them.
+                shutil.rmtree(work)
+                work.mkdir()
+                with self.assertRaisesRegex(RuntimeError, r"^git push --quiet failed \(exit 1\)$"):
+                    SYNC["create_repo"](hub.gh, SYNC["run"], {**request, "requestId": "req-2"}, work)
+                self.assertEqual(log(), [message])
+
+            keys = {}
+            for args, environment in calls[:4]:
+                self.assertNotIn("catalog-key", environment.values())
+                self.assertFalse([arg for arg in args if "github-key" in arg])
+                self.assertLessEqual({"PATH", "HOME"}, set(environment))
+                keys[" ".join(args[:2])] = "github-key" in environment.values()
+            self.assertEqual(keys, {"uvx --python": False, "bash deploy/scripts/create_github_repo.sh": True,
+                                    "git commit": False, "git push": True})
+            self.assertNotIn("github-key", (work / "project/.git/config").read_text())
 
 
 class Answer(io.BytesIO):
@@ -349,11 +540,13 @@ class ClientTest(unittest.TestCase):
 
     def test_gh_gets_text_on_standard_input(self):
         done = subprocess.CompletedProcess([], 1, "", "secret text")
-        with mock.patch("subprocess.run", return_value=done) as process:
+        with mock.patch("subprocess.run", return_value=done) as process, \
+                mock.patch.dict(os.environ, {"GH_TOKEN": "key", "OM_TOKEN": "secret"}):
             with self.assertRaisesRegex(RuntimeError, r"^gh issue create failed \(exit 1\)$"):
                 SYNC["gh"](["issue", "create"], "body")
         self.assertEqual(process.call_args.args[0], ["gh", "issue", "create"])
         self.assertEqual(process.call_args.kwargs["input"], "body")
+        self.assertEqual(set(process.call_args.kwargs["env"]), {"PATH", "HOME", "GH_TOKEN"})
 
 
 if __name__ == "__main__":

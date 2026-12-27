@@ -87,7 +87,7 @@ jobs:
         run: |
           names=(SSH_PRIVATE_KEY)
           if [[ $ACTION == deploy ]]; then
-            names+=(DEMO_DATABASE_PASSWORDS DEMO_ACCESS_PASSWORDS DEMO_NIFI_SECRETS DEMO_CATALOG_SECRETS)
+            names+=(DEMO_DATABASE_PASSWORDS DEMO_ACCESS_PASSWORDS DEMO_NIFI_SECRETS DEMO_CATALOG_SECRETS 'DEMO_REQUEST_GITHUB_TOKEN?')
           fi
           bash deploy/fetch-secrets.sh "$GCP_PROJECT" "${names[@]}"
       - name: Read destroy secrets from Secret Manager

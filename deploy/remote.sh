@@ -133,3 +133,6 @@ fi
 if [[ ${INSTALL_OPENMETADATA:-false} == true ]]; then
   timeout --kill-after=15s 35m ansible-playbook deploy/ansible/install-openmetadata.yml "${limit[@]}"
 fi
+if [[ ${INSTALL_OPENMETADATA:-false} == true || ${INSTALL_REQUESTS:-false} == true ]]; then
+  timeout --kill-after=15s 10m ansible-playbook deploy/ansible/install-requests.yml "${limit[@]}"
+fi

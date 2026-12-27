@@ -258,7 +258,7 @@ class TestLifecycle(unittest.TestCase):
         others = tuple(r for r in ROLES if r not in ("postgres", "openmetadata", "airflow"))
         steps = self.run_action("deploy", absent=True, om_only=True)
         self.assertEqual([s for s in steps if s.startswith("install-")], [
-            "install-core.yml", "install-openmetadata.yml"])
+            "install-core.yml", "install-openmetadata.yml", "install-requests.yml"])
         # Stop and start work it out from the VMs, without the input.
         steps = self.run_action("stop", running="all", absent=others)
         self.assertEqual(len([s for s in steps if s.startswith("snapshot dp-")]), 6)
@@ -277,6 +277,32 @@ class TestLifecycle(unittest.TestCase):
             "start dp-airflow", "stop-services airflow", "stop-services ozone", "stop dp-ozone", "stop dp-airflow",
         ])
         self.assertEqual(len([s for s in steps if s.startswith("snapshot dp-")]), 16)
+
+
+class TestFetchSecrets(unittest.TestCase):
+    def fetch(self, error, *names):
+        with tempfile.TemporaryDirectory() as tmp:
+            gcloud = Path(tmp, "gcloud")
+            gcloud.write_text("#!/bin/bash\n"
+                              'if [[ "$*" == *--secret=SET* ]]; then echo value; exit 0; fi\n'
+                              f'echo "ERROR: (gcloud.secrets.versions.access) {error}: no" >&2; exit 1\n')
+            gcloud.chmod(0o755)
+            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "GITHUB_ENV": f"{tmp}/env"}
+            Path(tmp, "env").touch()
+            result = subprocess.run(["/bin/bash", "deploy/fetch-secrets.sh", "project", *names], cwd=ROOT, env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
+            return result.returncode, result.stdout, Path(tmp, "env").read_text()
+
+    def test_optional_secret(self):
+        for error in ("NOT_FOUND", "PERMISSION_DENIED"):
+            code, output, env = self.fetch(error, "KEY?", "SET")
+            self.assertEqual(code, 0)
+            self.assertIn("Optional secret KEY is not configured", output)
+            self.assertNotIn("KEY", env)
+            self.assertIn("SET<<", env)
+            self.assertEqual(self.fetch(error, "KEY")[0], 1)
+        self.assertEqual(self.fetch("UNAVAILABLE", "KEY?")[0], 1)
+        self.assertIn("SET<<", self.fetch("", "SET?")[2])
 
 
 if __name__ == "__main__":

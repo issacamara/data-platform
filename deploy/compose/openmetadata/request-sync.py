@@ -1,21 +1,33 @@
-"""Open a GitHub issue for each decided data request. Safe to re-run."""
+"""Create the GitHub project of each approved data request, and open its issue. Safe to re-run."""
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
+from pathlib import Path
 
 API = "http://127.0.0.1:8585/api/v1"
 OWNER = "issacamara"
 OFFICE = "DataGovernanceOffice"
 LABEL = "data-request"
+KIT = f"{OWNER}/data-product-kit"
+# Must be the commit of the released kit version before the first deployment: this one has no request_file question yet.
+KIT_REF = "83ee090efb2d500f0ce00bfa852c34bed7d210ba"
+COPIER = "copier@9.19.1"
+# Copier and the kit's own tools run next to the GitHub key: no package published after this date.
+PACKAGES_BEFORE = "2026-12-13T00:00:00Z"
 IDENTIFIER = r"[a-z][a-z0-9_]{0,39}"
 GROUP = r"[A-Za-z][A-Za-z0-9_.-]*"
+
+
+class NotDecided(ValueError):
+    """The request's final status was not set by the office."""
 
 
 class OpenMetadata:
@@ -54,12 +66,26 @@ class OpenMetadata:
                  "application/json-patch+json")
 
 
-def gh(args, stdin=None):
-    done = subprocess.run(["gh", *args], input=stdin, capture_output=True, encoding="utf-8", timeout=60)
+class CommandFailed(RuntimeError):
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
+
+
+def run(args, stdin=None, cwd=None, timeout=60, **variables):
+    """Run a command that sees none of our keys, only PATH, HOME and the given variables."""
+    done = subprocess.run(args, input=stdin, cwd=cwd, capture_output=True, encoding="utf-8", timeout=timeout,
+                          env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], **variables})
     if done.returncode:
         # Its output is not repeated: it could quote the request.
-        raise RuntimeError(f"gh {args[0]} {args[1]} failed (exit {done.returncode})")
+        found = re.search(r"\(HTTP (\d{3})\)\s*$", done.stderr)
+        status = f", HTTP {found[1]}" if found else ""
+        raise CommandFailed(f"{' '.join(args[:3])} failed (exit {done.returncode}{status})", found and int(found[1]))
     return done.stdout
+
+
+def gh(args, stdin=None):
+    return run(["gh", *args], stdin, GH_TOKEN=os.environ["GH_TOKEN"])
 
 
 def text(value, field):
@@ -209,7 +235,7 @@ def decided_version(om, ident, status):
     if (who not in om.members(OFFICE)
             or any(who == owner.get("name") for owner in owners if owner.get("type") == "user")
             or any(who in om.members(owner["name"]) for owner in owners if owner.get("type") == "team")):
-        raise ValueError("not decided by the Data Governance Office")
+        raise NotDecided("not decided by the Data Governance Office")
     return decided
 
 
@@ -223,7 +249,12 @@ def repository(url, field):
 
 def handle(om, gh, product, create_repo):
     """Open the issue of a decided request and return its link."""
-    version = decided_version(om, product["id"], product["entityStatus"])
+    try:
+        version = decided_version(om, product["id"], product["entityStatus"])
+    except NotDecided:
+        # Reported once: an owner can set ready on a decided product, and must not make every run fail.
+        om.set(product["id"], "readyForReview", ["No"])
+        raise
     extension = version.get("extension") or {}
     target = None
     if product["entityStatus"] == "Archived":
@@ -282,13 +313,69 @@ def sync(om, gh, now, create_repo):
     return failed
 
 
-def create_repo(request):
-    raise ValueError("new product: creating its repository is not supported yet")
+def first_commit(gh, repo):
+    """Message of the repo's oldest commit, or None if the repo is missing or empty."""
+    # Any other error stops here: an unreachable repo must not pass for a missing one.
+    for path, absent in ((f"repos/{repo}", 404), (f"repos/{repo}/commits?per_page=100", 409)):
+        try:
+            answer = gh(["api", "--paginate", "--slurp", path])
+        except CommandFailed as error:
+            if error.status != absent:
+                raise
+            return None
+    return json.loads(answer)[-1][-1]["commit"]["message"]
+
+
+def git_setting(name, value):
+    """A git setting for one command, so that nothing is written to a file."""
+    return {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": name, "GIT_CONFIG_VALUE_0": value}
+
+
+def create_repo(gh, run, request, workdir):
+    """The new product's repo, generated and pushed unless an earlier run did it. Returns its link."""
+    repo = f"{OWNER}/dp-{request['domain']}-{request['name']}"
+    link = f"https://github.com/{repo}"
+    first = first_commit(gh, repo)
+    if first is not None:
+        if request["requestId"] not in first.split():
+            raise ValueError("repository: name conflict, it exists and was not created for this request")
+        return link
+
+    kit, project, data = workdir / "kit.git", workdir / "project", workdir / "request.json"
+    data.write_text(json.dumps(request, indent=2, ensure_ascii=False), encoding="utf-8")
+    # Bare, so that every branch comes along: KIT_REF may be on any of them.
+    gh(["repo", "clone", KIT, str(kit), "--", "--bare"])
+    answers = {"domain": request["domain"], "product": request["name"], "consumer_group": request["accessGroup"],
+               "github_owner": OWNER, "request_file": data, "create_github_repo": "false"}
+    kit_url = f"https://github.com/{KIT}.git"
+    # Copier runs without the GitHub key. It gets the kit's real address, which the project records for
+    # `copier update`, and git reads the local copy instead.
+    run(["uvx", "--python", "3.12", COPIER, "copy", "--quiet", "--defaults", "--trust", "--vcs-ref", KIT_REF,
+         *(part for name, value in answers.items() for part in ("--data", f"{name}={value}")),
+         kit_url, str(project)],
+        timeout=300, UV_EXCLUDE_NEWER=PACKAGES_BEFORE, **git_setting(f"url.{kit}.insteadOf", kit_url))
+
+    key = {"GH_TOKEN": os.environ["GH_TOKEN"]}
+    person = {f"GIT_{role}_{field}": value for role in ("AUTHOR", "COMMITTER")
+              for field, value in (("NAME", "data-requests"), ("EMAIL", "data-requests@example.org"))}
+    run(["bash", "deploy/scripts/create_github_repo.sh"], cwd=project, **key, **person)
+    # Without [skip ci], the push would deploy an unfinished project.
+    run(["git", "commit", "--amend", "--quiet", "--message",
+         f"chore: create the project of data request {request['requestId']} [skip ci]"], cwd=project, **person)
+    # Never forced: GitHub refuses the push if the repo got other commits meanwhile.
+    run(["git", "push", "--quiet", f"{link}.git", "main"], cwd=project,
+        **key, **git_setting("credential.https://github.com.helper", "!gh auth git-credential"))
+    return link
+
+
+def new_repo(request):
+    with tempfile.TemporaryDirectory() as workdir:
+        return create_repo(gh, run, request, Path(workdir))
 
 
 def main():
     try:
-        return 1 if sync(OpenMetadata(), gh, datetime.now(timezone.utc), create_repo) else 0
+        return 1 if sync(OpenMetadata(), gh, datetime.now(timezone.utc), new_repo) else 0
     except OSError as error:
         print(f"OpenMetadata is unavailable: {type(error).__name__}")
         return 1

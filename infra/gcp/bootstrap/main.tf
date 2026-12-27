@@ -237,6 +237,8 @@ locals {
     DEMO_CATALOG_SECRETS    = ["bootstrap"]
     DEMO_OZONE_SECRETS      = ["bootstrap", "product"]
     DEMO_PRODUCT_SECRETS    = ["bootstrap", "product"]
+    # Can write to every repo of the owner: never give it to products.
+    DEMO_REQUEST_GITHUB_TOKEN = ["bootstrap"]
   }
   secret_accounts = {
     provision = google_service_account.provision.email

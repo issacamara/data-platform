@@ -55,6 +55,17 @@ jobs:
             --data-urlencode 'q=fullyQualifiedName:"trino.lakehouse.install.allowed"' \
             --data-urlencode 'index=table_search_index' "$api/search/query" |
             jq -e 'any(.hits.hits[]; ._source.fullyQualifiedName == "trino.lakehouse.install.allowed")'
+      - name: Install the data request script, without and with a GitHub key
+        run: |
+          install=(ansible-playbook -i 'openmetadata,' -c local deploy/ansible/install-requests.yml)
+          "${install[@]}" | grep -F 'Skipped: DEMO_REQUEST_GITHUB_TOKEN is not configured'
+          export DEMO_REQUEST_GITHUB_TOKEN=fixture-only
+          "${install[@]}"
+          "${install[@]}"
+          # No request is decided yet, so this run reads OpenMetadata and never calls GitHub.
+          sudo systemctl start data-requests.service
+          # The next checks decide requests: the script must not act on them.
+          sudo systemctl disable --now data-requests.timer
       - name: Check the data request form
         run: python3 deploy/tests/request-flow.py form
       - name: Check the approval workflow
