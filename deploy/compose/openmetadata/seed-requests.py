@@ -1,4 +1,4 @@
-"""Create the data request form and the request-sync bot. Safe to re-run."""
+"""Create the data request form, its approval workflow and the request-sync bot. Safe to re-run."""
 import json
 import os
 import urllib.error
@@ -82,6 +82,20 @@ api("PUT", "users", {"name": BOT, "email": f"{BOT}@open-metadata.org", "isBot": 
 api("PUT", "bots", {"name": BOT, "botUser": BOT})
 # New bots also get DefaultBotRole, which can edit descriptions and tags: keep only our role.
 patch(f"users/{api('GET', f'users/name/{BOT}')['id']}", "add", "/roles", [{"id": role, "type": "role"}])
+
+# Two workflows on data products would both act on a request.
+try:
+    api("DELETE", "governance/workflowDefinitions/name/DataProductApprovalWorkflow?hardDelete=true")
+except urllib.error.HTTPError as error:
+    if error.code != 404:
+        raise
+with open("request-workflow.json") as file:
+    workflow = json.load(file)
+for node in workflow["nodes"]:
+    if node["subType"] == "checkEntityAttributesTask":
+        # OpenMetadata wants each rule as text; the file keeps it readable.
+        node["config"]["rules"] = json.dumps(node["config"]["rules"])
+api("PUT", "governance/workflowDefinitions", workflow)
 
 for name in ("network", "churn", "usage", "customers"):
     try:

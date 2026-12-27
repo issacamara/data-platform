@@ -1,5 +1,6 @@
 """Data request checks against a running OpenMetadata with the demo accounts."""
 import base64
+import copy
 import json
 import sys
 import time
@@ -54,6 +55,23 @@ def add(field, value):
     return {"op": "add", "path": f"/extension/{field}", "value": value}
 
 
+def bot_token(admin):
+    # Fetched as Task 4's playbook will: an admin reads the bot's token.
+    bot_id = ok(admin, "GET", "users/name/request-sync")["id"]
+    return ok(admin, "GET", f"users/token/{bot_id}")["JWTToken"]
+
+
+def new_request(admin, owner, fields):
+    """Create a data request as its owner, then fill in its form."""
+    ok(admin, "PUT", "domains", {"name": "demo", "description": "demo", "domainType": "Aggregate"})
+    owner_id = ok(admin, "GET", "users/name/data-product-owner")["id"]
+    product = ok(owner, "POST", "dataProducts", {
+        "name": f"request_{time.time_ns()}", "description": "A data request", "domains": ["demo"],
+        "owners": [{"id": owner_id, "type": "user"}]})
+    ok(owner, "PATCH", f"dataProducts/{product['id']}", [{"op": "add", "path": "/extension", "value": fields}])
+    return product
+
+
 def form():
     admin, owner, governor, citizen = map(
         login, ["om-admin", "data-product-owner", "data-governor", "data-citizen"])
@@ -62,28 +80,169 @@ def form():
     described = {p["name"] for p in defined if p.get("description")}
     assert PROPERTIES <= described, f"missing or undescribed: {PROPERTIES - described}"
 
-    ok(admin, "PUT", "domains", {"name": "demo", "description": "demo", "domainType": "Aggregate"})
-    owner_id = ok(admin, "GET", "users/name/data-product-owner")["id"]
-    product = ok(owner, "POST", "dataProducts", {
-        "name": f"request_{int(time.time())}", "description": "A data request", "domains": ["demo"],
-        "owners": [{"id": owner_id, "type": "user"}]})
-    path = f"dataProducts/{product['id']}"
-    ok(owner, "PATCH", path, [{"op": "add", "path": "/extension", "value": OWNER_FIELDS}])
+    path = f"dataProducts/{new_request(admin, owner, OWNER_FIELDS)['id']}"
 
     group = [add("accessGroup", "grp_retention")]
     status, _ = call(citizen, "PATCH", path, group)
     assert status == 403, f"data-citizen set accessGroup: {status}"
     ok(governor, "PATCH", path, group)
-    ok(governor, "PATCH", path, [add("targetProduct", {"id": product["id"], "type": "dataProduct"})])
+    ok(governor, "PATCH", path, [add("targetProduct", {"id": path.split("/")[1], "type": "dataProduct"})])
 
-    # Fetched as Task 4's playbook will: an admin reads the bot's token.
-    bot_id = ok(admin, "GET", "users/name/request-sync")["id"]
-    bot = ok(admin, "GET", f"users/token/{bot_id}")["JWTToken"]
+    bot = bot_token(admin)
     ok(bot, "PATCH", path, [add("requestIssue", "https://github.com/example/demo/issues/1")])
     status, _ = call(bot, "PATCH", path, [{"op": "replace", "path": "/description", "value": "changed"}])
     assert status == 403, f"request-sync changed the description: {status}"
     print("form: ok")
 
 
+def ready_fields(**changes):
+    """The complete form, ready for review; a change replaces a field, None removes it."""
+    fields = {**copy.deepcopy(OWNER_FIELDS), "readyForReview": ["Yes"], **changes}
+    return {name: value for name, value in fields.items() if value is not None}
+
+
+def with_row(field, **cells):
+    """A table of the complete form whose only row has other cells."""
+    table = copy.deepcopy(OWNER_FIELDS[field])
+    table["rows"][0].update(cells)
+    return table
+
+
+def two_rows(field):
+    """A table of the complete form with a second row, for the table usage_monthly."""
+    table = copy.deepcopy(OWNER_FIELDS[field])
+    table["rows"].append({**table["rows"][0], "Table": "usage_monthly"})
+    return table
+
+
+INCOMPLETE = {
+    "no gold table": ready_fields(goldTables=None),
+    "a gold table without columns": ready_fields(
+        goldTables=two_rows("goldTables"), qualityMetrics=two_rows("qualityMetrics")),
+    "a gold table without quality metric": ready_fields(
+        goldTables=two_rows("goldTables"), goldColumns=two_rows("goldColumns")),
+    "an empty cell": ready_fields(goldColumns=with_row("goldColumns", **{"Meaning or calculation": ""})),
+    "a blank cell": ready_fields(goldTables=with_row("goldTables", **{"One row per": " "})),
+    "classification Confidential": ready_fields(
+        goldColumns=with_row("goldColumns", Classification="Confidential")),
+    "a space after one table name": ready_fields(goldColumns=with_row("goldColumns", Table="churn_monthly ")),
+    "ready is No": ready_fields(readyForReview=["No"]),
+}
+
+
+def workflow():
+    admin, owner, governor = map(login, ["om-admin", "data-product-owner", "data-governor"])
+    office = {user["id"] for user in ok(admin, "GET", "teams/name/DataGovernanceOffice?fields=users")["users"]}
+    owner_id = ok(admin, "GET", "users/name/data-product-owner")["id"]
+    approve = [{"op": "add", "path": "/entityStatus", "value": "Approved"}]
+
+    def status(product):
+        return ok(admin, "GET", f"dataProducts/{product['id']}")["entityStatus"]
+
+    def tasks(product):
+        query = f"tasks?aboutEntity={product['fullyQualifiedName']}&statusGroup=open"
+        return ok(admin, "GET", query)["data"]
+
+    def wait_status(product, expected):
+        for _ in range(60):
+            if (current := status(product)) == expected:
+                return
+            time.sleep(1)
+        raise AssertionError(f"{product['name']} is {current}, not {expected}")
+
+    def wait_task(product, *decided):
+        """The one open task of a request, other than those already decided."""
+        for _ in range(60):
+            found = [task for task in tasks(product) if task["id"] not in decided]
+            if found:
+                break
+            time.sleep(1)
+        assert len(found) == 1, f"{product['name']}: {len(found)} open tasks, not 1"
+        assignees = {user["id"] for user in found[0]["assignees"]}
+        # OpenMetadata replaces a team by its members when it assigns a task.
+        assert assignees == office, f"assigned to {found[0]['assignees']}, not the DataGovernanceOffice"
+        return found[0]
+
+    def refused(token, method, path, body, what):
+        code, answer = call(token, method, path, body)
+        assert code == 403, f"{what}: {code} {answer}"
+
+    def decide(task, choice, **comment):
+        ok(governor, "POST", f"tasks/{task['id']}/resolve", {"transitionId": choice, **comment})
+
+    def fill(product, field, value):
+        ok(governor, "PATCH", f"dataProducts/{product['id']}", [add(field, value)])
+
+    def submit():
+        product = new_request(admin, owner, ready_fields())
+        wait_status(product, "In Review")
+        return product, wait_task(product)
+
+    incomplete = {what: new_request(admin, owner, fields) for what, fields in INCOMPLETE.items()}
+    draft = incomplete["ready is No"]
+    refused(owner, "PATCH", f"dataProducts/{draft['id']}", approve, "the owner approved a draft")
+
+    product, task = submit()
+    path = f"dataProducts/{product['id']}"
+    refused(owner, "PATCH", path, approve, "the owner approved a request in review")
+    # The later complete request is in review, so these were looked at too; leave slow ones some time.
+    time.sleep(10)
+    for what, request in incomplete.items():
+        assert status(request) == request["entityStatus"], f"{what}: {status(request)}"
+        assert not tasks(request), f"{what}: the office has a task"
+
+    # The known ways an owner could decide in place of the office.
+    to_owner = {"op": "add", "path": "/assignees", "value": [{"id": owner_id, "type": "user"}]}
+    refused(owner, "POST", f"tasks/{task['id']}/resolve", {"transitionId": "new"}, "the owner decided")
+    refused(owner, "PATCH", f"tasks/{task['id']}", [to_owner], "the owner took the task")
+    refused(owner, "PATCH", f"tasks/{task['id']}",
+            [to_owner, {"op": "add", "path": "/description", "value": "mine"}], "the owner took the task")
+    refused(owner, "POST", "tasks", {
+        "type": "RequestApproval", "category": "Approval", "assignees": ["data-citizen"],
+        "about": f"<#E::dataProduct::{product['fullyQualifiedName']}>"}, "the owner asked someone else")
+    team = ok(admin, "GET", "teams/name/DataGovernanceOffice")["id"]
+    refused(owner, "PATCH", f"users/{owner_id}",
+            [{"op": "add", "path": "/teams", "value": [{"id": team, "type": "team"}]}], "the owner joined the office")
+
+    # New product: only with an access group.
+    decide(task, "new")
+    task = wait_task(product, task["id"])
+    assert status(product) == "In Review"
+    fill(product, "accessGroup", "grp_retention")
+    decide(task, "new")
+    wait_status(product, "Approved")
+    ok(bot_token(admin), "PATCH", path, [add("requestIssue", "https://github.com/example/demo/issues/1")])
+    time.sleep(10)
+    assert status(product) == "Approved" and not tasks(product), "saving requestIssue restarted the review"
+
+    product, task = submit()
+    fill(product, "accessGroup", "grp_retention")
+    decide(task, "new")
+    wait_status(product, "Approved")
+
+    # Existing product: only with a target product.
+    target = {"id": draft["id"], "type": "dataProduct"}
+    product, task = submit()
+    decide(task, "existing")
+    task = wait_task(product, task["id"])
+    fill(product, "targetProduct", target)
+    decide(task, "existing")
+    wait_status(product, "Archived")
+
+    # The server does not refuse a missing comment for this task type: its web page does, from this flag.
+    product, task = submit()
+    asks_comment = {choice["id"] for choice in task["availableTransitions"] if choice.get("requiresComment")}
+    assert asks_comment == {"send_back"}, asks_comment
+    decide(task, "send_back", comment="Please name the decision.")
+    wait_status(product, "Rejected")
+    # The edit matters: OpenMetadata merges an owner's successive saves, so No then Yes alone changes nothing.
+    for field, value in (("decisionSupported", "Which customers to call first."),
+                         ("readyForReview", ["No"]), ("readyForReview", ["Yes"])):
+        ok(owner, "PATCH", f"dataProducts/{product['id']}", [add(field, value)])
+    wait_status(product, "In Review")
+    wait_task(product, task["id"])
+    print("workflow: ok")
+
+
 if __name__ == "__main__":
-    {"form": form}[sys.argv[1]]()
+    {"form": form, "workflow": workflow}[sys.argv[1]]()

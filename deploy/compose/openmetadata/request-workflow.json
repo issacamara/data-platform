@@ -1,0 +1,168 @@
+{
+  "name": "DataRequestWorkflow",
+  "displayName": "Data request approval",
+  "description": "Checks that a data request is complete, then asks the Data Governance Office to decide.",
+  "config": {"storeStageStatus": true, "autoAssignOwners": false},
+  "trigger": {
+    "type": "eventBasedEntity",
+    "config": {"entityTypes": ["dataProduct"], "events": ["Created", "Updated"], "include": ["extension"]},
+    "output": ["relatedEntity", "updatedBy"]
+  },
+  "nodes": [
+    {"type": "startEvent", "subType": "startEvent", "name": "Start"},
+    {
+      "type": "automatedTask", "subType": "checkEntityAttributesTask", "name": "CheckReady",
+      "displayName": "Is it ready for review?",
+      "config": {"rules": {"and": [
+        {"in": ["Yes", {"var": "extension.readyForReview"}]},
+        {"!": [{"in": [{"var": "entityStatus"}, ["In Review", "Approved", "Archived"]]}]}
+      ]}},
+      "inputNamespaceMap": {"relatedEntity": "global"}
+    },
+    {
+      "type": "automatedTask", "subType": "dataCompletenessTask", "name": "CheckFilled",
+      "displayName": "Is every field filled in?",
+      "description": "The band at 0 is needed: a score below every band falls in the lowest one.",
+      "config": {
+        "fieldsToCheck": [
+          "name", "owners", "domains",
+          "extension.decisionSupported", "extension.consumers", "extension.refreshFrequency",
+          "extension.goldTables.rows", "extension.goldColumns.rows", "extension.qualityMetrics.rows"
+        ],
+        "qualityBands": [
+          {"name": "complete", "minimumScore": 100},
+          {"name": "incomplete", "minimumScore": 0}
+        ]
+      },
+      "inputNamespaceMap": {"relatedEntity": "global"}
+    },
+    {
+      "type": "automatedTask", "subType": "checkEntityAttributesTask", "name": "CheckContent",
+      "displayName": "Are the tables consistent?",
+      "description": "Every cell is filled, columns are Public or Internal, and the three lists name the same tables. Each reduce starts from the allowed names and empties them at the first unknown one.",
+      "config": {"rules": {"and": [
+        {"all": [{"var": "extension.goldTables.rows"}, {"and": [
+          {"isPropertySet": [{"var": ""}, "Table"]},
+          {"isPropertySet": [{"var": ""}, "One row per"]}
+        ]}]},
+        {"all": [{"var": "extension.goldColumns.rows"}, {"and": [
+          {"isPropertySet": [{"var": ""}, "Table"]},
+          {"isPropertySet": [{"var": ""}, "Column"]},
+          {"isPropertySet": [{"var": ""}, "Meaning or calculation"]},
+          {"in": [{"var": "Classification"}, ["Public", "Internal"]]}
+        ]}]},
+        {"all": [{"var": "extension.qualityMetrics.rows"}, {"and": [
+          {"isPropertySet": [{"var": ""}, "Table"]},
+          {"isPropertySet": [{"var": ""}, "What is checked"]},
+          {"isPropertySet": [{"var": ""}, "Dimension"]},
+          {"isPropertySet": [{"var": ""}, "Target"]}
+        ]}]},
+        {"!!": {"reduce": [{"var": "extension.goldColumns.rows"},
+          {"if": [{"in": [{"var": "current.Table"}, {"var": "accumulator"}]}, {"var": "accumulator"}, []]},
+          {"map": [{"var": "extension.goldTables.rows"}, {"var": "Table"}]}]}},
+        {"!!": {"reduce": [{"var": "extension.goldTables.rows"},
+          {"if": [{"in": [{"var": "current.Table"}, {"var": "accumulator"}]}, {"var": "accumulator"}, []]},
+          {"map": [{"var": "extension.goldColumns.rows"}, {"var": "Table"}]}]}},
+        {"!!": {"reduce": [{"var": "extension.qualityMetrics.rows"},
+          {"if": [{"in": [{"var": "current.Table"}, {"var": "accumulator"}]}, {"var": "accumulator"}, []]},
+          {"map": [{"var": "extension.goldTables.rows"}, {"var": "Table"}]}]}},
+        {"!!": {"reduce": [{"var": "extension.goldTables.rows"},
+          {"if": [{"in": [{"var": "current.Table"}, {"var": "accumulator"}]}, {"var": "accumulator"}, []]},
+          {"map": [{"var": "extension.qualityMetrics.rows"}, {"var": "Table"}]}]}}
+      ]}},
+      "inputNamespaceMap": {"relatedEntity": "global"}
+    },
+    {
+      "type": "automatedTask", "subType": "setEntityAttributeTask", "name": "SetReviewers",
+      "displayName": "Send to the Data Governance Office",
+      "description": "Also runs before a repeated decision: the owner can change the reviewers, who receive the task.",
+      "config": {"fieldName": "reviewers", "fieldValue": "team:DataGovernanceOffice"},
+      "inputNamespaceMap": {"relatedEntity": "global"}
+    },
+    {
+      "type": "automatedTask", "subType": "setEntityAttributeTask", "name": "SetInReview",
+      "displayName": "Set In Review",
+      "config": {"fieldName": "entityStatus", "fieldValue": "In Review"},
+      "inputNamespaceMap": {"relatedEntity": "global"}
+    },
+    {
+      "type": "userTask", "subType": "userApprovalTask", "name": "DgoDecision",
+      "displayName": "Decision of the Data Governance Office",
+      "config": {
+        "assignees": {"addReviewers": true, "addOwners": false, "emptyAssigneeStrategy": "wait"},
+        "stageId": "review",
+        "stageDisplayName": "Review",
+        "taskStatus": "Open",
+        "transitionMetadata": [
+          {
+            "id": "new", "label": "New product (first set or check its Access group)",
+            "targetStageId": "approved", "targetTaskStatus": "Approved", "resolutionType": "Approved"
+          },
+          {
+            "id": "existing", "label": "Add to an existing product (first set Target product)",
+            "targetStageId": "archived", "targetTaskStatus": "Completed", "resolutionType": "Completed"
+          },
+          {
+            "id": "send_back", "label": "Send back",
+            "targetStageId": "rejected", "targetTaskStatus": "Rejected", "resolutionType": "Rejected",
+            "requiresComment": true
+          }
+        ]
+      },
+      "inputNamespaceMap": {"relatedEntity": "global"},
+      "output": ["updatedBy"]
+    },
+    {
+      "type": "automatedTask", "subType": "checkEntityAttributesTask", "name": "CheckGroup",
+      "displayName": "Is the access group set?",
+      "config": {"rules": {"isPropertySet": [{"var": "extension"}, "accessGroup"]}},
+      "inputNamespaceMap": {"relatedEntity": "global"}
+    },
+    {
+      "type": "automatedTask", "subType": "checkEntityAttributesTask", "name": "CheckTarget",
+      "displayName": "Is the target product set?",
+      "config": {"rules": {"isPropertySet": [{"var": "extension"}, "targetProduct"]}},
+      "inputNamespaceMap": {"relatedEntity": "global"}
+    },
+    {
+      "type": "automatedTask", "subType": "setEntityAttributeTask", "name": "SetApproved",
+      "displayName": "Set Approved",
+      "config": {"fieldName": "entityStatus", "fieldValue": "Approved"},
+      "inputNamespaceMap": {"relatedEntity": "global", "updatedBy": "DgoDecision"}
+    },
+    {
+      "type": "automatedTask", "subType": "setEntityAttributeTask", "name": "SetArchived",
+      "displayName": "Set Archived",
+      "config": {"fieldName": "entityStatus", "fieldValue": "Archived"},
+      "inputNamespaceMap": {"relatedEntity": "global", "updatedBy": "DgoDecision"}
+    },
+    {
+      "type": "automatedTask", "subType": "setEntityAttributeTask", "name": "SetRejected",
+      "displayName": "Set Rejected",
+      "config": {"fieldName": "entityStatus", "fieldValue": "Rejected"},
+      "inputNamespaceMap": {"relatedEntity": "global", "updatedBy": "DgoDecision"}
+    },
+    {"type": "endEvent", "subType": "endEvent", "name": "End"}
+  ],
+  "edges": [
+    {"from": "Start", "to": "CheckReady"},
+    {"from": "CheckReady", "to": "CheckFilled", "condition": "true"},
+    {"from": "CheckReady", "to": "End", "condition": "false"},
+    {"from": "CheckFilled", "to": "CheckContent", "condition": "complete"},
+    {"from": "CheckFilled", "to": "End", "condition": "incomplete"},
+    {"from": "CheckContent", "to": "SetReviewers", "condition": "true"},
+    {"from": "CheckContent", "to": "End", "condition": "false"},
+    {"from": "SetReviewers", "to": "SetInReview"},
+    {"from": "SetInReview", "to": "DgoDecision"},
+    {"from": "DgoDecision", "to": "CheckGroup", "condition": "new"},
+    {"from": "DgoDecision", "to": "CheckTarget", "condition": "existing"},
+    {"from": "DgoDecision", "to": "SetRejected", "condition": "send_back"},
+    {"from": "CheckGroup", "to": "SetApproved", "condition": "true"},
+    {"from": "CheckGroup", "to": "SetReviewers", "condition": "false"},
+    {"from": "CheckTarget", "to": "SetArchived", "condition": "true"},
+    {"from": "CheckTarget", "to": "SetReviewers", "condition": "false"},
+    {"from": "SetApproved", "to": "End"},
+    {"from": "SetArchived", "to": "End"},
+    {"from": "SetRejected", "to": "End"}
+  ]
+}

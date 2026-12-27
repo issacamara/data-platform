@@ -10,11 +10,13 @@ permissions:
 jobs:
   openmetadata:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - run: sudo bash deploy/tests/openmetadata-fixture.sh
       - name: Migrate, ingest Trino metadata, and check search
+        run: ansible-playbook -i 'postgres,trino,openmetadata,' -c local deploy/ansible/install-openmetadata.yml
+      - name: Install again, to prove a re-run is safe
         run: ansible-playbook -i 'postgres,trino,openmetadata,' -c local deploy/ansible/install-openmetadata.yml
       - name: Stop OpenMetadata and verify stored index after restart
         run: |
@@ -55,3 +57,5 @@ jobs:
             jq -e 'any(.hits.hits[]; ._source.fullyQualifiedName == "trino.lakehouse.install.allowed")'
       - name: Check the data request form
         run: python3 deploy/tests/request-flow.py form
+      - name: Check the approval workflow
+        run: python3 deploy/tests/request-flow.py workflow
