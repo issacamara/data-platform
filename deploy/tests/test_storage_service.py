@@ -10,7 +10,7 @@ from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / "compose/nifi/storage-service.py"
 STORAGE = runpy.run_path(str(SCRIPT))
-KEYS = {"admin_password": "Admin1234567", "AWS_ACCESS_KEY_ID": "made-up-id", "AWS_SECRET_ACCESS_KEY": "made-up-secret"}
+KEYS = {"admin_password": "Admin1234567", "OZONE_ACCESS_KEY_ID": "made-up-id", "OZONE_SECRET_ACCESS_KEY": "made-up-secret"}
 SERVICE = "/controller-services/svc-1"
 
 
@@ -98,7 +98,7 @@ class StorageService(unittest.TestCase):
         self.assertEqual(nifi.writes, [])
 
     def test_changed_keys_disable_update_enable(self):
-        for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+        for name in ("OZONE_ACCESS_KEY_ID", "OZONE_SECRET_ACCESS_KEY"):
             nifi = NiFi()
             run(nifi)
             nifi.writes.clear()

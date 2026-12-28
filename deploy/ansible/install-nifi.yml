@@ -18,7 +18,7 @@
     - name: Validate storage keys
       ansible.builtin.assert:
         that: storage_keys[item] | default('') | length > 0
-      loop: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]
+      loop: [OZONE_ACCESS_KEY_ID, OZONE_SECRET_ACCESS_KEY]
       no_log: true
 
     - name: Protect service files on the host

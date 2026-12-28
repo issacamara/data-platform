@@ -1,6 +1,6 @@
 """Give NiFi the storage keys once, as the controller service `platform-storage` that every flow uses.
 
-Usage: storage-service.py, with a JSON object on stdin: admin_password, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY.
+Usage: storage-service.py, with a JSON object on stdin: admin_password, OZONE_ACCESS_KEY_ID, OZONE_SECRET_ACCESS_KEY.
 """
 
 import hashlib
@@ -21,7 +21,7 @@ tls = ssl._create_unverified_context()
 
 def main():
     secrets = json.load(sys.stdin)
-    keys = {"Access Key ID": secrets["AWS_ACCESS_KEY_ID"], "Secret Access Key": secrets["AWS_SECRET_ACCESS_KEY"]}
+    keys = {"Access Key ID": secrets["OZONE_ACCESS_KEY_ID"], "Secret Access Key": secrets["OZONE_SECRET_ACCESS_KEY"]}
     # NiFi never gives a sensitive value back, so the comment records which keys the service holds.
     digest = "sha256:" + hashlib.sha256(json.dumps(keys).encode()).hexdigest()
     token = ""
