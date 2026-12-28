@@ -32,3 +32,25 @@
           is search('Access Denied: Cannot select.*\\brestricted\\b'))
       changed_when: false
       no_log: true
+
+    # The citizen's rights come only from the Trino group, so this proves Ranger is told the group.
+    - name: Verify a group member can query and still reads no table that was not granted
+      ansible.builtin.command:
+        cmd: >-
+          {{ trino_smoke_command | replace('--user analyst', '--user marketing-citizen') }} "{{ item }}"
+        chdir: /opt/platform
+        stdin: "{{ analyst_password }}"
+      loop:
+        - SELECT count(*) FROM lakehouse.information_schema.tables
+        - SELECT marker FROM lakehouse.install.allowed
+      register: trino_citizen
+      until: >-
+        trino_citizen.rc == 0 if 'information_schema' in item
+        else (trino_citizen.stdout ~ trino_citizen.stderr) is search('Access Denied')
+      failed_when: >-
+        trino_citizen.rc != 0 if 'information_schema' in item
+        else trino_citizen.rc == 0 or (trino_citizen.stdout ~ trino_citizen.stderr) is not search('Access Denied')
+      retries: 6
+      delay: 5
+      changed_when: false
+      no_log: true

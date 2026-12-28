@@ -44,3 +44,5 @@ jobs:
       - run: python3 deploy/tests/test_ensure_cert.py
       - run: python3 deploy/tests/test_request_sync.py
       - run: python3 deploy/tests/test_storage_service.py
+      - run: python3 deploy/tests/test_sync_secret.py
+      - run: python3 deploy/tests/test_seed_policies.py

@@ -265,6 +265,14 @@ resource "google_secret_manager_secret_iam_member" "reader" {
   member    = "serviceAccount:${local.secret_accounts[each.value.account]}"
 }
 
+# The deploy stores what it created: the publisher bot token, and the demo logins the products read.
+resource "google_secret_manager_secret_iam_member" "writer" {
+  for_each  = toset(["DEMO_PRODUCT_SECRETS", "DEMO_ACCESS_PASSWORDS", "DEMO_NIFI_SECRETS"])
+  secret_id = google_secret_manager_secret.demo[each.key].id
+  role      = "roles/secretmanager.secretVersionAdder"
+  member    = "serviceAccount:${google_service_account.bootstrap.email}"
+}
+
 output "destroy_service_account" {
   value = google_service_account.destroyer.email
 }

@@ -41,9 +41,19 @@ jobs:
               -H 'Content-Type: application/json' -d "$3" "$api/$2"
           }
           token=$(login om-admin)
-          citizen=$(login data-citizen)
-          owner=$(login data-product-owner)
+          citizen=$(login marketing-citizen)
+          owner=$(login marketing-owner)
           governor=$(login data-governor)
+          login network-owner >/dev/null
+          login network-citizen >/dev/null
+          for area in marketing network; do
+            curl -fsS -o /dev/null -H "Authorization: Bearer $token" "$api/domains/name/$area"
+          done
+          # The publisher bot writes metadata, but no account.
+          bot_id=$(curl -fsS -H "Authorization: Bearer $token" "$api/users/name/dp-publisher-bot" | jq -er .id)
+          bot=$(curl -fsS -H "Authorization: Bearer $token" "$api/users/token/$bot_id" | jq -er .JWTToken)
+          test "$(status "$bot" teams '{"name":"published","teamType":"Group"}')" = 201
+          test "$(status "$bot" users '{"name":"made-by-bot","email":"made-by-bot@example.org"}')" = 403
           glossary='{"name":"demo","description":"demo"}'
           test "$(status "$citizen" glossaries "$glossary")" = 403
           test "$(status "$governor" glossaries "$glossary")" = 201

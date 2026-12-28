@@ -41,7 +41,7 @@ printf '%s' "$VALUE" | gcloud secrets versions add DEMO_NIFI_SECRETS --data-file
 
 Apply `infra/gcp/bootstrap` with owner credentials before the next workflow run, then delete the matching GitHub secrets.
 
-`DEMO_OZONE_SECRETS` holds `OZONE_ACCESS_KEY_ID` and `OZONE_SECRET_ACCESS_KEY` (the `hadoop` / `ozone-smoke` pair the compose files use). `DEMO_PRODUCT_SECRETS` holds `openmetadata_jwt` (bot `dp-publisher-bot`). Add each as one JSON version, piped from stdin.
+`DEMO_OZONE_SECRETS` holds `OZONE_ACCESS_KEY_ID` and `OZONE_SECRET_ACCESS_KEY` (the `hadoop` / `ozone-smoke` pair the compose files use). Add it as one JSON version, piped from stdin. A deploy writes `DEMO_PRODUCT_SECRETS`, which holds `openmetadata_jwt`.
 
 ### Data product access
 
@@ -268,11 +268,15 @@ Then open `http://localhost:8585`. Sign in with one of the demo accounts below. 
 | Account (`@open-metadata.org`) | Persona | Can do |
 | --- | --- | --- |
 | `om-admin` | Admin | Everything |
-| `data-citizen` | Regular user | Read only |
-| `data-product-owner` | Data Product Owner | Create data products and manage what they own, except the tasks about it (see below). An admin must first create a domain, which every data product needs. |
+| `marketing-owner`, `network-owner` | Data Product Owner | Create data products and manage what they own, except the tasks about it (see below). |
+| `marketing-citizen`, `network-citizen` | Regular user | Read only |
 | `data-governor` | Data Governor, Data Governance Office team | Data Steward edits, plus glossaries, classifications, tags and policies. Decides on data requests, but not on their own. |
 
-So that nobody approves their own data request, `data-citizen` and `data-product-owner` cannot edit, reassign, close or delete tasks they filed or that are about something they own, nor file tasks about their own data products.
+The install also creates the business areas `marketing` and `network`, and the bot `dp-publisher-bot` that data products publish with. A deploy stores the bot's token in `DEMO_PRODUCT_SECRETS`, and the fixed demo logins in `DEMO_ACCESS_PASSWORDS` and `DEMO_NIFI_SECRETS`; apply `infra/gcp/bootstrap` first, which lets it. Nothing stops an owner from creating a product in the other area: the office rejects it.
+
+Trino has a login for `analyst` and for the two owners and two citizens, all with the demo password. Each owner and citizen is in the group `grp_<area>_consumers` of their area (`deploy/compose/trino/group.txt`). The groups can connect and browse; a data product grants reading its gold tables to the access group the office typed in the request, so type `grp_marketing_consumers` or `grp_network_consumers`. `data-governor` has no Trino login: deciding on requests gives no access to data.
+
+So that nobody approves their own data request, citizens and owners cannot edit, reassign, close or delete tasks they filed or that are about something they own, nor file tasks about their own data products.
 
 If a member of the office closes a request's task instead of deciding, the request stays **In Review** and nobody can change its status. The office cannot delete it. An admin replaces the request's reviewers with themselves, then deletes it, which is permanent. The requester files it again.
 

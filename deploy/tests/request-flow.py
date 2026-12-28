@@ -65,7 +65,7 @@ def bot_token(admin):
 def new_request(admin, owner, fields, prefix="request", area="demo"):
     """Create a data request as its owner, then fill in its form."""
     ok(admin, "PUT", "domains", {"name": area, "description": "demo", "domainType": "Aggregate"})
-    owner_id = ok(admin, "GET", "users/name/data-product-owner")["id"]
+    owner_id = ok(admin, "GET", "users/name/marketing-owner")["id"]
     product = ok(owner, "POST", "dataProducts", {
         "name": f"{prefix}_{time.time_ns()}", "description": "A data request", "domains": [area],
         "owners": [{"id": owner_id, "type": "user"}]})
@@ -75,7 +75,7 @@ def new_request(admin, owner, fields, prefix="request", area="demo"):
 
 def form():
     admin, owner, governor, citizen = map(
-        login, ["om-admin", "data-product-owner", "data-governor", "data-citizen"])
+        login, ["om-admin", "marketing-owner", "data-governor", "marketing-citizen"])
 
     defined = ok(admin, "GET", "metadata/types/name/dataProduct?fields=customProperties")["customProperties"]
     described = {p["name"] for p in defined if p.get("description")}
@@ -85,7 +85,7 @@ def form():
 
     group = [add("accessGroup", "grp_retention")]
     status, _ = call(citizen, "PATCH", path, group)
-    assert status == 403, f"data-citizen set accessGroup: {status}"
+    assert status == 403, f"marketing-citizen set accessGroup: {status}"
     ok(governor, "PATCH", path, group)
     ok(governor, "PATCH", path, [add("targetProduct", {"id": path.split("/")[1], "type": "dataProduct"})])
 
@@ -152,9 +152,9 @@ BAD_NAMES = {
 
 
 def workflow():
-    admin, owner, governor = map(login, ["om-admin", "data-product-owner", "data-governor"])
+    admin, owner, governor = map(login, ["om-admin", "marketing-owner", "data-governor"])
     office = {user["id"] for user in ok(admin, "GET", "teams/name/DataGovernanceOffice?fields=users")["users"]}
-    owner_id = ok(admin, "GET", "users/name/data-product-owner")["id"]
+    owner_id = ok(admin, "GET", "users/name/marketing-owner")["id"]
     approve = [{"op": "add", "path": "/entityStatus", "value": "Approved"}]
 
     def status(product):
@@ -234,7 +234,7 @@ def workflow():
     refused(owner, "POST", f"tasks/{task['id']}/close", {}, "the owner closed the task")
     refused(owner, "DELETE", f"tasks/{task['id']}", None, "the owner deleted the task")
     refused(owner, "POST", "tasks", {
-        "type": "RequestApproval", "category": "Approval", "assignees": ["data-citizen"],
+        "type": "RequestApproval", "category": "Approval", "assignees": ["marketing-citizen"],
         "about": f"<#E::dataProduct::{product['fullyQualifiedName']}>"}, "the owner asked someone else")
     team = ok(admin, "GET", "teams/name/DataGovernanceOffice")["id"]
     refused(owner, "PATCH", f"users/{owner_id}",
@@ -242,7 +242,7 @@ def workflow():
 
     # Still refused once the requester has given the request, access group filled in, to a colleague.
     given, given_task = submit()
-    citizen_id = ok(admin, "GET", "users/name/data-citizen")["id"]
+    citizen_id = ok(admin, "GET", "users/name/marketing-citizen")["id"]
     ok(owner, "PATCH", f"dataProducts/{given['id']}", [
         add("accessGroup", "grp_retention"),
         {"op": "replace", "path": "/owners", "value": [{"id": citizen_id, "type": "user"}]}])

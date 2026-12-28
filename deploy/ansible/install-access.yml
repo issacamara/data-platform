@@ -154,7 +154,7 @@
         src: "../compose/trino/{{ item }}"
         dest: "/opt/platform/{{ item }}"
         mode: '0644'
-      loop: [compose.yaml, password-authenticator.properties, access-control.properties]
+      loop: [compose.yaml, password-authenticator.properties, access-control.properties, group-provider.properties, group.txt]
 
     - name: Render the catalog and Ranger configuration
       ansible.builtin.template:
@@ -179,17 +179,18 @@
       register: trino_cert
       changed_when: trino_cert.stdout is search('Created Trino certificate')
 
-    - name: Build the analyst bcrypt password file
+    - name: Build the bcrypt password file of the demo logins
       ansible.builtin.command:
-        cmd: htpasswd -nBi -C 10 analyst
-        stdin: "{{ access_passwords.analyst }}"
-      register: analyst_password_hash
+        cmd: htpasswd -nBi -C 10 {{ item }}
+        stdin: "{{ access_passwords.analyst }}" # every demo login has the same password
+      loop: [analyst, marketing-owner, marketing-citizen, network-owner, network-citizen]
+      register: password_hashes
       no_log: true
       changed_when: false
 
-    - name: Install the analyst password file
+    - name: Install the password file
       ansible.builtin.copy:
-        content: "{{ analyst_password_hash.stdout }}\n"
+        content: "{{ password_hashes.results | map(attribute='stdout') | join('\n') }}\n"
         dest: /opt/platform/password.db
         mode: '0444'
       no_log: true

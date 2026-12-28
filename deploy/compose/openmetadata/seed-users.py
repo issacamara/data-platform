@@ -1,4 +1,4 @@
-"""Give the demo accounts their roles and team. Safe to re-run."""
+"""Give the demo accounts their business areas, roles and team, and create the publisher bot. Safe to re-run."""
 import json
 import os
 import urllib.request
@@ -60,9 +60,26 @@ governance = role("DataGovernance",
                   ("allow", ["All"], ["glossary", "glossaryTerm", "classification", "tag", "policy"]),
                   ("allow", ["EditCustomFields"], ["dataProduct"]))
 
-assign("data-citizen", builtin("DataConsumer"), read_only)
-assign("data-product-owner", builtin("DataConsumer"), product_owner)
+for area in ("marketing", "network"):
+    domain = api("PUT", "domains", {"name": area, "displayName": area.title(), "domainType": "Source-aligned",
+                                    "description": f"{area.title()} business area"})["id"]
+    for user, own in ((f"{area}-owner", product_owner), (f"{area}-citizen", read_only)):
+        user_id = assign(user, builtin("DataConsumer"), own)
+        api("PATCH", f"users/{user_id}", [{"op": "add", "path": "/domains", "value": [{"id": domain, "type": "domain"}]}],
+            "application/json-patch+json")
 governor = assign("data-governor", builtin("DataSteward"), governance)
 # Not joinable: its members decide on data requests, so only an admin adds one.
 api("PUT", "teams", {"name": "DataGovernanceOffice", "displayName": "Data Governance Office",
                      "teamType": "Group", "isJoinable": False, "users": [governor]})
+
+# The bot the data product repos publish with. It may write all metadata, but no account: every product repo reads
+# its token, which must not be a way to make or change users and bots.
+BOT = "dp-publisher-bot"
+publisher = role("DataPublisher", ("allow", ["All"], ["All"]), ("deny", ["Create", "EditAll", "Delete"], ["user", "bot"]))
+# The server keeps the existing token on a re-run; botName is what lets the second PUT through.
+api("PUT", "users", {"name": BOT, "email": f"{BOT}@open-metadata.org", "isBot": True, "botName": BOT,
+                     "authenticationMechanism": {"authType": "JWT", "config": {"JWTTokenExpiry": "Unlimited"}}})
+api("PUT", "bots", {"name": BOT, "botUser": BOT})
+bot_id = assign(BOT, publisher)
+# The only output: the playbook stores it in Secret Manager without showing it.
+print(api("GET", f"users/token/{bot_id}")["JWTToken"])
