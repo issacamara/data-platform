@@ -118,7 +118,7 @@ locals {
   paths = {
     ssh      = { from = ["airflow"], to = ["host"], port = "22" }
     postgres = { from = ["airflow", "hive", "ranger", "openmetadata"], to = ["postgres"], port = "5432" }
-    s3       = { from = ["spark", "trino", "hive", "airflow"], to = ["ozone"], port = "9878" }
+    s3       = { from = ["spark", "trino", "hive", "airflow", "nifi"], to = ["ozone"], port = "9878" }
     catalog  = { from = ["spark", "trino"], to = ["hive"], port = "9083" }
     policy   = { from = ["trino"], to = ["ranger"], port = "6080" }
     query    = { from = ["airflow", "openmetadata"], to = ["trino"], port = "8443" }

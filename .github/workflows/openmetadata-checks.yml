@@ -10,11 +10,13 @@ permissions:
 jobs:
   openmetadata:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - run: sudo bash deploy/tests/openmetadata-fixture.sh
       - name: Migrate, ingest Trino metadata, and check search
+        run: ansible-playbook -i 'postgres,trino,openmetadata,' -c local deploy/ansible/install-openmetadata.yml
+      - name: Install again, to prove a re-run is safe
         run: ansible-playbook -i 'postgres,trino,openmetadata,' -c local deploy/ansible/install-openmetadata.yml
       - name: Stop OpenMetadata and verify stored index after restart
         run: |
@@ -50,6 +52,38 @@ jobs:
           test "$(status "$citizen" dataProducts "$product")" = 403
           test "$(status "$owner" dataProducts "$product")" = 201
           curl -fsS -H "Authorization: Bearer $token" --get \
-            --data-urlencode 'q=fullyQualifiedName:"demo-trino.lakehouse.install.allowed"' \
+            --data-urlencode 'q=fullyQualifiedName:"trino.lakehouse.install.allowed"' \
             --data-urlencode 'index=table_search_index' "$api/search/query" |
-            jq -e 'any(.hits.hits[]; ._source.fullyQualifiedName == "demo-trino.lakehouse.install.allowed")'
+            jq -e 'any(.hits.hits[]; ._source.fullyQualifiedName == "trino.lakehouse.install.allowed")'
+      - name: Install the data request script, without and with a GitHub key
+        run: |
+          install=(ansible-playbook -i 'openmetadata,' -c local deploy/ansible/install-requests.yml)
+          "${install[@]}" | grep -F 'Skipped: DEMO_REQUEST_GITHUB_TOKEN is not configured'
+          export DEMO_REQUEST_GITHUB_TOKEN=fixture-only
+          "${install[@]}"
+          "${install[@]}"
+          # No request is decided yet, so this run reads OpenMetadata and never calls GitHub.
+          sudo systemctl start data-requests.service
+          # The next checks decide requests: the script must not act on them.
+          sudo systemctl disable --now data-requests.timer
+      - name: Run the script's tools in the service's own sandbox
+        run: |
+          copier=$(sed -n 's/^COPIER = "\(.*\)"$/\1/p' deploy/compose/openmetadata/request-sync.py)
+          test -n "$copier"
+          # The installed unit with another command, so its sandbox settings stay in one place.
+          override=/run/systemd/system/data-requests.service.d
+          sudo mkdir -p "$override"
+          printf '%s\n' '[Service]' ExecStart= 'ExecStart=/usr/local/bin/gh --version' \
+            'ExecStart=/usr/bin/git --version' "ExecStart=/usr/local/bin/uvx --python 3.12 $copier --version" |
+            sudo tee "$override/tools.conf"
+          sudo systemctl daemon-reload
+          result=0
+          sudo systemctl start data-requests.service || result=$?
+          sudo journalctl --unit data-requests.service --no-pager
+          sudo rm "$override/tools.conf"
+          sudo systemctl daemon-reload
+          exit "$result"
+      - name: Check the data request form
+        run: python3 deploy/tests/request-flow.py form
+      - name: Check the approval workflow
+        run: python3 deploy/tests/request-flow.py workflow

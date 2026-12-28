@@ -1,6 +1,6 @@
 source:
   type: trino
-  serviceName: demo-trino
+  serviceName: trino
   serviceConnection:
     config:
       type: Trino

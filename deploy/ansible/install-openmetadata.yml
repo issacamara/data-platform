@@ -9,7 +9,7 @@
     api: http://127.0.0.1:8585/api/v1
     admin_email: om-admin@open-metadata.org
     demo_password: Admin1234567  # fixed demo login, same for every account
-    marker: demo-trino.lakehouse.install.allowed
+    marker: trino.lakehouse.install.allowed
     # An OpenMetadata-only stack has no Trino to scan, so its catalog starts empty.
     trino_scan: "{{ lookup('ansible.builtin.env', 'OPENMETADATA_ONLY') != 'true' }}"
   tasks:
@@ -86,7 +86,7 @@
         src: "../compose/openmetadata/{{ item }}"
         dest: "{{ compose }}/{{ item }}"
         mode: '0644'
-      loop: [compose.yaml, trino.yaml]
+      loop: [compose.yaml, trino.yaml, request-workflow.json]
 
     - name: Read public Trino TLS certificate
       when: trino_scan | bool
@@ -173,6 +173,15 @@
       ansible.builtin.command:
         argv: [python3, "-"]
         stdin: "{{ lookup('file', '../compose/openmetadata/seed-users.py') }}"
+      environment:
+        OM_TOKEN: "{{ login.json.accessToken }}"
+      no_log: true
+
+    - name: Create the data request form, its approval workflow and its bot
+      ansible.builtin.command:
+        chdir: "{{ compose }}"
+        argv: [python3, "-"]
+        stdin: "{{ lookup('file', '../compose/openmetadata/seed-requests.py') }}"
       environment:
         OM_TOKEN: "{{ login.json.accessToken }}"
       no_log: true

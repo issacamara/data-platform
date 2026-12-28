@@ -1,0 +1,309 @@
+"""Data request checks against a running OpenMetadata with the demo accounts."""
+import base64
+import copy
+import json
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+API = "http://127.0.0.1:8585/api/v1"
+OWNER_FIELDS = {
+    "decisionSupported": "Where to spend the retention budget next quarter.",
+    "consumers": "The retention team, every Monday.",
+    "refreshFrequency": ["Monthly"],
+    "goldTables": {"columns": ["Table", "One row per"],
+                   "rows": [{"Table": "churn_monthly", "One row per": "region and month"}]},
+    "goldColumns": {"columns": ["Table", "Column", "Meaning or calculation", "Classification"],
+                    "rows": [{"Table": "churn_monthly", "Column": "churn_rate",
+                              "Meaning or calculation": "Customers lost / customers at start",
+                              "Classification": "Internal"}]},
+    "qualityMetrics": {"columns": ["Table", "What is checked", "Dimension", "Target"],
+                       "rows": [{"Table": "churn_monthly", "What is checked": "One row per region and month",
+                                 "Dimension": "Uniqueness", "Target": "0 duplicates"}]},
+    "readyForReview": ["No"],
+}
+PROPERTIES = {*OWNER_FIELDS, "accessGroup", "targetProduct", "requestIssue", "repository"}
+
+
+def call(token, method, path, body=None):
+    """Return the HTTP status and the JSON answer."""
+    content = "application/json-patch+json" if method == "PATCH" else "application/json"
+    headers = {"Content-Type": content, **({"Authorization": f"Bearer {token}"} if token else {})}
+    request = urllib.request.Request(
+        f"{API}/{path}", data=None if body is None else json.dumps(body).encode(), method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.status, json.load(response)
+    except urllib.error.HTTPError as error:
+        return error.code, error.read().decode()
+
+
+def ok(token, method, path, body=None):
+    status, answer = call(token, method, path, body)
+    assert status in (200, 201), f"{method} {path}: {status} {answer}"
+    return answer
+
+
+def login(user):
+    password = base64.b64encode(b"Admin1234567").decode()
+    return ok(None, "POST", "users/login",
+              {"email": f"{user}@open-metadata.org", "password": password})["accessToken"]
+
+
+def add(field, value):
+    return {"op": "add", "path": f"/extension/{field}", "value": value}
+
+
+def bot_token(admin):
+    # Fetched as Task 4's playbook will: an admin reads the bot's token.
+    bot_id = ok(admin, "GET", "users/name/request-sync")["id"]
+    return ok(admin, "GET", f"users/token/{bot_id}")["JWTToken"]
+
+
+def new_request(admin, owner, fields, prefix="request", area="demo"):
+    """Create a data request as its owner, then fill in its form."""
+    ok(admin, "PUT", "domains", {"name": area, "description": "demo", "domainType": "Aggregate"})
+    owner_id = ok(admin, "GET", "users/name/data-product-owner")["id"]
+    product = ok(owner, "POST", "dataProducts", {
+        "name": f"{prefix}_{time.time_ns()}", "description": "A data request", "domains": [area],
+        "owners": [{"id": owner_id, "type": "user"}]})
+    ok(owner, "PATCH", f"dataProducts/{product['id']}", [{"op": "add", "path": "/extension", "value": fields}])
+    return product
+
+
+def form():
+    admin, owner, governor, citizen = map(
+        login, ["om-admin", "data-product-owner", "data-governor", "data-citizen"])
+
+    defined = ok(admin, "GET", "metadata/types/name/dataProduct?fields=customProperties")["customProperties"]
+    described = {p["name"] for p in defined if p.get("description")}
+    assert PROPERTIES <= described, f"missing or undescribed: {PROPERTIES - described}"
+
+    path = f"dataProducts/{new_request(admin, owner, OWNER_FIELDS)['id']}"
+
+    group = [add("accessGroup", "grp_retention")]
+    status, _ = call(citizen, "PATCH", path, group)
+    assert status == 403, f"data-citizen set accessGroup: {status}"
+    ok(governor, "PATCH", path, group)
+    ok(governor, "PATCH", path, [add("targetProduct", {"id": path.split("/")[1], "type": "dataProduct"})])
+
+    bot = bot_token(admin)
+    ok(bot, "PATCH", path, [add("requestIssue", "https://github.com/example/demo/issues/1")])
+    status, _ = call(bot, "PATCH", path, [{"op": "replace", "path": "/description", "value": "changed"}])
+    assert status == 403, f"request-sync changed the description: {status}"
+    print("form: ok")
+
+
+def ready_fields(**changes):
+    """The complete form, ready for review; a change replaces a field, None removes it."""
+    fields = {**copy.deepcopy(OWNER_FIELDS), "readyForReview": ["Yes"], **changes}
+    return {name: value for name, value in fields.items() if value is not None}
+
+
+def with_row(field, **cells):
+    """A table of the complete form whose only row has other cells."""
+    table = copy.deepcopy(OWNER_FIELDS[field])
+    table["rows"][0].update(cells)
+    return table
+
+
+def two_rows(field, name="usage_monthly"):
+    """A table of the complete form with a second row, for another table unless named."""
+    table = copy.deepcopy(OWNER_FIELDS[field])
+    table["rows"].append({**table["rows"][0], "Table": name})
+    return table
+
+
+INCOMPLETE = {
+    "no gold table": ready_fields(goldTables=None),
+    "a gold table without columns": ready_fields(
+        goldTables=two_rows("goldTables"), qualityMetrics=two_rows("qualityMetrics")),
+    "a gold table without quality metric": ready_fields(
+        goldTables=two_rows("goldTables"), goldColumns=two_rows("goldColumns")),
+    "an empty cell": ready_fields(goldColumns=with_row("goldColumns", **{"Meaning or calculation": ""})),
+    "a blank cell": ready_fields(goldTables=with_row("goldTables", **{"One row per": " "})),
+    "classification Confidential": ready_fields(
+        goldColumns=with_row("goldColumns", Classification="Confidential")),
+    "a space after one table name": ready_fields(goldColumns=with_row("goldColumns", Table="churn_monthly ")),
+    "a table named todo": ready_fields(**{
+        field: with_row(field, Table="todo_monthly") for field in ("goldTables", "goldColumns", "qualityMetrics")}),
+    "a column named todo": ready_fields(goldColumns=with_row("goldColumns", Column="todo_rate")),
+    "a table named Churn Monthly": ready_fields(**{
+        field: with_row(field, Table="Churn Monthly") for field in ("goldTables", "goldColumns", "qualityMetrics")}),
+    "a column named Churn Rate": ready_fields(goldColumns=with_row("goldColumns", Column="Churn Rate")),
+    "a column with an accent": ready_fields(goldColumns=with_row("goldColumns", Column="qualit\u00e9")),
+    "a column that starts with a digit": ready_fields(goldColumns=with_row("goldColumns", Column="1_rate")),
+    "a column of 41 characters": ready_fields(goldColumns=with_row("goldColumns", Column="c" * 41)),
+    "a table listed twice": ready_fields(goldTables=two_rows("goldTables", "churn_monthly")),
+    "a column listed twice": ready_fields(goldColumns=two_rows("goldColumns", "churn_monthly")),
+    "ready is No": ready_fields(readyForReview=["No"]),
+}
+# `_` and 19 digits follow the prefix: a name of 40 characters.
+LONGEST = {"prefix": "a" * 20, "area": "a" * 19}
+BAD_NAMES = {
+    "a product named todo": {"prefix": "todo"},
+    "a product named Churn Rate": {"prefix": "Churn Rate"},
+    "a product name of 41 characters": {"prefix": "a" * 21},
+    "an area named Demo Area": {"area": "Demo Area"},
+    "area and name of 60 characters": {**LONGEST, "area": "a" * 20},
+}
+
+
+def workflow():
+    admin, owner, governor = map(login, ["om-admin", "data-product-owner", "data-governor"])
+    office = {user["id"] for user in ok(admin, "GET", "teams/name/DataGovernanceOffice?fields=users")["users"]}
+    owner_id = ok(admin, "GET", "users/name/data-product-owner")["id"]
+    approve = [{"op": "add", "path": "/entityStatus", "value": "Approved"}]
+
+    def status(product):
+        return ok(admin, "GET", f"dataProducts/{product['id']}")["entityStatus"]
+
+    def tasks(product):
+        query = f"tasks?aboutEntity={urllib.parse.quote(product['fullyQualifiedName'])}&statusGroup=open"
+        return ok(admin, "GET", query)["data"]
+
+    def wait_status(product, expected):
+        for _ in range(60):
+            if (current := status(product)) == expected:
+                return
+            time.sleep(1)
+        raise AssertionError(f"{product['name']} is {current}, not {expected}")
+
+    def wait_task(product, *decided):
+        """The one open task of a request, other than those already decided."""
+        for _ in range(60):
+            found = [task for task in tasks(product) if task["id"] not in decided]
+            if found:
+                break
+            time.sleep(1)
+        assert len(found) == 1, f"{product['name']}: {len(found)} open tasks, not 1"
+        assignees = {user["id"] for user in found[0]["assignees"]}
+        # OpenMetadata replaces a team by its members when it assigns a task.
+        assert assignees == office, f"assigned to {found[0]['assignees']}, not the DataGovernanceOffice"
+        return found[0]
+
+    def refused(token, method, path, body, what):
+        code, answer = call(token, method, path, body)
+        assert code == 403, f"{what}: {code} {answer}"
+
+    def decide(task, choice, **comment):
+        ok(governor, "POST", f"tasks/{task['id']}/resolve", {"transitionId": choice, **comment})
+
+    def fill(product, field, value):
+        ok(governor, "PATCH", f"dataProducts/{product['id']}", [add(field, value)])
+
+    def assert_decided_by_governor(product, final):
+        """request-sync trusts a decision by who wrote the version that made the status final."""
+        versions = ok(admin, "GET", f"dataProducts/{product['id']}/versions")["versions"]
+        # Newest first, each one as text.
+        decided = next(v for v in map(json.loads, reversed(versions)) if v["entityStatus"] == final)
+        writer = decided["updatedBy"], decided.get("impersonatedBy")
+        assert writer == ("data-governor", "governance-bot"), f"{final} was written by {writer}"
+
+    def submit(fields=None, **names):
+        product = new_request(admin, owner, fields or ready_fields(), **names)
+        wait_status(product, "In Review")
+        return product, wait_task(product)
+
+    incomplete = {what: new_request(admin, owner, fields) for what, fields in INCOMPLETE.items()}
+    incomplete.update({what: new_request(admin, owner, ready_fields(), **names)
+                       for what, names in BAD_NAMES.items()})
+    draft = incomplete["ready is No"]
+    refused(owner, "PATCH", f"dataProducts/{draft['id']}", approve, "the owner approved a draft")
+
+    # Two tables may have a column of the same name.
+    tables = {field: two_rows(field) for field in ("goldTables", "goldColumns", "qualityMetrics")}
+    product, task = submit(ready_fields(**tables), **LONGEST)
+    assert len(product["name"]) == 40, product["name"]
+    path = f"dataProducts/{product['id']}"
+    refused(owner, "PATCH", path, approve, "the owner approved a request in review")
+    # The later complete request is in review, so these were looked at too; leave slow ones some time.
+    time.sleep(10)
+    for what, request in incomplete.items():
+        assert status(request) == request["entityStatus"], f"{what}: {status(request)}"
+        assert not tasks(request), f"{what}: the office has a task"
+
+    # The known ways an owner could decide in place of the office.
+    to_owner = {"op": "add", "path": "/assignees", "value": [{"id": owner_id, "type": "user"}]}
+    refused(owner, "POST", f"tasks/{task['id']}/resolve", {"transitionId": "new"}, "the owner decided")
+    refused(owner, "PATCH", f"tasks/{task['id']}", [to_owner], "the owner took the task")
+    to_owner_and_more = [to_owner, {"op": "add", "path": "/description", "value": "mine"}]
+    refused(owner, "PATCH", f"tasks/{task['id']}", to_owner_and_more, "the owner took the task")
+    refused(owner, "POST", f"tasks/{task['id']}/close", {}, "the owner closed the task")
+    refused(owner, "DELETE", f"tasks/{task['id']}", None, "the owner deleted the task")
+    refused(owner, "POST", "tasks", {
+        "type": "RequestApproval", "category": "Approval", "assignees": ["data-citizen"],
+        "about": f"<#E::dataProduct::{product['fullyQualifiedName']}>"}, "the owner asked someone else")
+    team = ok(admin, "GET", "teams/name/DataGovernanceOffice")["id"]
+    refused(owner, "PATCH", f"users/{owner_id}",
+            [{"op": "add", "path": "/teams", "value": [{"id": team, "type": "team"}]}], "the owner joined the office")
+
+    # Still refused once the requester has given the request, access group filled in, to a colleague.
+    given, given_task = submit()
+    citizen_id = ok(admin, "GET", "users/name/data-citizen")["id"]
+    ok(owner, "PATCH", f"dataProducts/{given['id']}", [
+        add("accessGroup", "grp_retention"),
+        {"op": "replace", "path": "/owners", "value": [{"id": citizen_id, "type": "user"}]}])
+    to_colleague = {"op": "add", "path": "/assignees", "value": [{"id": citizen_id, "type": "user"}]}
+    refused(owner, "PATCH", f"tasks/{given_task['id']}", [to_colleague, to_owner_and_more[1]],
+            "the requester gave the task to a colleague")
+    refused(owner, "POST", f"tasks/{given_task['id']}/close", {}, "the requester closed the task")
+
+    # New product: only with a valid access group.
+    decided = []
+    for group in (None, "Retention team"):
+        if group:
+            fill(product, "accessGroup", group)
+        decide(task, "new")
+        decided.append(task["id"])
+        task = wait_task(product, *decided)
+        assert status(product) == "In Review", f"approved with access group {group}"
+    fill(product, "accessGroup", "grp_retention")
+    decide(task, "new")
+    wait_status(product, "Approved")
+    assert_decided_by_governor(product, "Approved")
+    # What request-sync reads to check the decision, with its own rights.
+    bot = bot_token(admin)
+    team = ok(bot, "GET", "teams/name/DataGovernanceOffice?fields=users")
+    assert {user["name"] for user in team["users"]} >= {"data-governor"}, team
+    ok(bot, "GET", f"{path}/versions")
+    refused(bot, "PATCH", f"teams/{team['id']}", [{"op": "add", "path": "/description", "value": "changed"}],
+            "request-sync edited a team")
+    ok(bot, "PATCH", path, [add("requestIssue", "https://github.com/example/demo/issues/1")])
+    time.sleep(10)
+    assert status(product) == "Approved" and not tasks(product), "saving requestIssue restarted the review"
+
+    product, task = submit()
+    fill(product, "accessGroup", "grp_retention")
+    decide(task, "new")
+    wait_status(product, "Approved")
+
+    # Existing product: only with a target product.
+    target = {"id": draft["id"], "type": "dataProduct"}
+    product, task = submit()
+    decide(task, "existing")
+    task = wait_task(product, task["id"])
+    fill(product, "targetProduct", target)
+    decide(task, "existing")
+    wait_status(product, "Archived")
+    assert_decided_by_governor(product, "Archived")
+
+    # The server does not refuse a missing comment for this task type: its web page does, from this flag.
+    product, task = submit()
+    asks_comment = {choice["id"] for choice in task["availableTransitions"] if choice.get("requiresComment")}
+    assert asks_comment == {"send_back"}, asks_comment
+    decide(task, "send_back", comment="Please name the decision.")
+    wait_status(product, "Rejected")
+    # The edit matters: OpenMetadata merges an owner's successive saves, so No then Yes alone changes nothing.
+    for field, value in (("decisionSupported", "Which customers to call first."),
+                         ("readyForReview", ["No"]), ("readyForReview", ["Yes"])):
+        ok(owner, "PATCH", f"dataProducts/{product['id']}", [add(field, value)])
+    wait_status(product, "In Review")
+    wait_task(product, task["id"])
+    print("workflow: ok")
+
+
+if __name__ == "__main__":
+    {"form": form, "workflow": workflow}[sys.argv[1]]()

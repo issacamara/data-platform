@@ -41,7 +41,7 @@ printf '%s' "$VALUE" | gcloud secrets versions add DEMO_NIFI_SECRETS --data-file
 
 Apply `infra/gcp/bootstrap` with owner credentials before the next workflow run, then delete the matching GitHub secrets.
 
-`DEMO_OZONE_SECRETS` holds `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (the `hadoop` / `ozone-smoke` pair the compose files use). `DEMO_PRODUCT_SECRETS` holds `openmetadata_jwt` (bot `dp-publisher-bot`). Add each as one JSON version, piped from stdin.
+`DEMO_OZONE_SECRETS` holds `OZONE_ACCESS_KEY_ID` and `OZONE_SECRET_ACCESS_KEY` (the `hadoop` / `ozone-smoke` pair the compose files use). `DEMO_PRODUCT_SECRETS` holds `openmetadata_jwt` (bot `dp-publisher-bot`). Add each as one JSON version, piped from stdin.
 
 ### Data product access
 
@@ -57,7 +57,7 @@ Products created before this split use `dp-github-deploy`, which no longer admit
 | `ranger-publisher` | Ranger `admin` password | `DEMO_ACCESS_PASSWORDS` | `ranger_admin` |
 | `airflow-api` | Airflow `admin` password | `DEMO_ACCESS_PASSWORDS` | `airflow_admin` |
 | `nifi-api` | NiFi `admin` password | `DEMO_NIFI_SECRETS` | `admin_password` |
-| `DEMO_OZONE_SECRETS` | Ozone S3 key pair | `DEMO_OZONE_SECRETS` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` |
+| `DEMO_OZONE_SECRETS` | Ozone S3 key pair | `DEMO_OZONE_SECRETS` | `OZONE_ACCESS_KEY_ID`, `OZONE_SECRET_ACCESS_KEY` |
 | `openmetadata-publisher` | OpenMetadata bot JWT | `DEMO_PRODUCT_SECRETS` | `openmetadata_jwt` |
 
 Grants are per secret, so a product can read every key in `DEMO_ACCESS_PASSWORDS`. Accepted for the demo.
@@ -210,6 +210,8 @@ The `DEMO_NIFI_SECRETS` Secret Manager secret holds JSON with `admin_password` a
 
 The [NiFi playbook](deploy/ansible/install-nifi.yml) pins NiFi 2.13.0 and deploys the [NiFi Compose role](deploy/compose/nifi/compose.yaml), with the UI bound to loopback. It waits for the single-user login, then [`smoke-flow.py`](deploy/compose/nifi/smoke-flow.py) uses the REST API to build a `GenerateFlowFile → PutFile` flow and run it once. The playbook searches NiFi's output directory and requires the run's unique marker. To use the UI, forward it with `ssh -N -L 8443:localhost:8443` through the Airflow jump host.
 
+[`storage-service.py`](deploy/compose/nifi/storage-service.py) then gives NiFi the storage keys of `DEMO_OZONE_SECRETS` (the secret must have a version) as the controller service `platform-storage` in the root group, which flows use to write to Ozone. After a key rotation, the next install updates the service: NiFi stops the flows that use it and disables the controller services that depend on it. They stay so until someone enables the services, then starts the flows. Where the platform has an Ozone host, the playbook also requires an HTTP answer from `http://dp-ozone:9878` inside the NiFi container. That needs Ozone running and the `dp-s3` firewall rule applied by a platform `deploy`.
+
 ## Demo logins
 
 Every app uses the same demo password. The playbooks set it directly and override the matching secrets, so the secrets only need to exist.
@@ -267,14 +269,51 @@ Then open `http://localhost:8585`. Sign in with one of the demo accounts below. 
 | --- | --- | --- |
 | `om-admin` | Admin | Everything |
 | `data-citizen` | Regular user | Read only |
-| `data-product-owner` | Data Product Owner | Create data products and manage what they own. An admin must first create a domain, which every data product needs. |
-| `data-governor` | Data Governor, Data Governance Office team | Data Steward edits, plus glossaries, classifications, tags and policies |
+| `data-product-owner` | Data Product Owner | Create data products and manage what they own, except the tasks about it (see below). An admin must first create a domain, which every data product needs. |
+| `data-governor` | Data Governor, Data Governance Office team | Data Steward edits, plus glossaries, classifications, tags and policies. Decides on data requests, but not on their own. |
+
+So that nobody approves their own data request, `data-citizen` and `data-product-owner` cannot edit, reassign, close or delete tasks they filed or that are about something they own, nor file tasks about their own data products.
+
+If a member of the office closes a request's task instead of deciding, the request stays **In Review** and nobody can change its status. The office cannot delete it. An admin replaces the request's reviewers with themselves, then deletes it, which is permanent. The requester files it again.
+
+A governor who edits a **Draft** or **Rejected** request that is still ready for review becomes the one who filed it, and cannot decide it. Another member of the office must.
 
 A stack that still has a `dp-catalog` VM cannot be upgraded in place: the new VM would get new keys that do not match the existing database. Run **Demo platform → destroy** (this erases all demo data), apply the bootstrap IAM module, then deploy.
 
 Back up this directory alongside PostgreSQL. It holds the DB login, JWT signing keys, and Fernet encryption key.
 
-The installer migrates a dedicated PostgreSQL database, starts OpenMetadata against private OpenSearch, and runs a one-shot Trino metadata scan with the existing Ranger analyst login. It checks search for `demo-trino.lakehouse.install.allowed`. Redeploy to refresh metadata. Start checks that the server and search are healthy before releasing Airflow.
+The installer migrates a dedicated PostgreSQL database, starts OpenMetadata against private OpenSearch, and runs a one-shot Trino metadata scan with the existing Ranger analyst login. It checks search for `trino.lakehouse.install.allowed`. Redeploy to refresh metadata. Start checks that the server and search are healthy before releasing Airflow. An installation from before the service was renamed keeps its old `demo-trino` service next to `trino`: an admin deletes it by hand.
+
+### Data requests
+
+Every 5 minutes, `data-requests.timer` on `dp-openmetadata` runs [`request-sync.py`](deploy/compose/openmetadata/request-sync.py). For each decided data request it creates the GitHub project, if the product is new, and opens an issue. It needs a GitHub key. Without one, the deploy skips this part, says so, and changes nothing.
+
+`KIT_REF` in the script pins the commit of the data product kit that generates projects. It must be a commit with the `request_file` question.
+
+1. Create a fine-grained personal access token on the account that owns the repos, with access to **all repositories**, because it must reach the ones it creates. Repository permissions: **Administration**, **Contents**, **Workflows**, **Issues**, **Environments** and **Variables** read and write, **Metadata** read.
+2. Apply `infra/gcp/bootstrap`, which creates the empty secret `DEMO_REQUEST_GITHUB_TOKEN`. Only the bootstrap account can read it. Unlike the other secrets, [`remote.sh`](deploy/remote.sh) reads it just before installing the script, so no other step or command of the job receives it.
+3. Add the token as is, not as JSON, without showing it: `read -rs TOKEN; printf '%s' "$TOKEN" | gcloud secrets versions add DEMO_REQUEST_GITHUB_TOKEN --data-file=- --project "$PROJECT"; unset TOKEN`.
+4. Run **Demo platform → deploy**, or `bootstrap-demo.yml` with `install_requests=true` when OpenMetadata is already installed. Do the same after replacing the token.
+
+This token can write to every repo of the account. On the VM it is in `/etc/data-requests`, readable by root only, so it is also in the snapshots of the boot disk. systemd hands it to the script, which runs as its own temporary user. To cut access, revoke the token on GitHub.
+
+Copier, which generates the project, gets no key but runs as the same system user as the script, so malicious code in it or in the kit could still read the keys. The kit's own `create_github_repo.sh`, inside the generated project, also runs with the GitHub key. This is accepted for the demo, with pinned versions. The remedy is to generate projects in a separate service that has no credentials.
+
+On the VM, `systemctl list-timers data-requests.timer` shows the next run and `sudo journalctl -u data-requests` what each run did. A run with a failed request ends as failed, and the next one tries again. The log names the field of a refused request. When the kit itself refuses one, its message can quote the request, so the log only names the file that holds it, `/var/cache/data-requests/kit-error-<request id>.txt`, which needs `sudo`. A request whose **Request issue** was filled in by hand is skipped, and the log says so: empty the field to go on.
+
+When a request is sent for review, the workflow checks that:
+
+- business area, data product, table and column names have at most 40 lowercase letters, digits and `_`, and start with a letter;
+- data product, table and column names do not contain `todo`;
+- the area and product name have at most 59 characters together;
+- no table is listed twice, nor a column twice in one table.
+
+A request that fails does not reach the office, and a few minutes later the script sets **Ready for review** back to **No**. A **New product** decision also needs an access group of at most 64 letters, digits, `_`, `.` and `-` that starts with a letter; otherwise the office gets the task again.
+
+The content is not checked again after submission, so an edit during the review can still get a bad value approved. The script then refuses the request at every run. It reads the version the office decided on, so correcting the request changes nothing. An admin deletes it, which is permanent, and the requester files it again. Also delete its `kit-error` file, if any: the script only deletes it when the same request succeeds.
+
+A name conflict means that `dp-<area>-<name>` exists and was not created for this request: the script leaves it alone. To pause, run `sudo systemctl disable --now data-requests.timer`; the next deploy turns it back on.
+
 ### Data product quality jobs
 
 Set the `DEMO_CATALOG_SECRETS` JSON Secret Manager secret with `OPENMETADATA_USER` and `OPENMETADATA_PASSWORD`. Use the active OpenMetadata login. For the existing OpenMetadata demo admin, use `om-admin@open-metadata.org` and `Admin1234567`. Spark stores these credentials in its root-only `/opt/platform/.env`.

@@ -27,6 +27,10 @@ on:
         description: Install Airflow and verify an SSH task runs on the Spark host
         type: boolean
         default: false
+      install_requests:
+        description: Install the data request script on the OpenMetadata host
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -87,4 +91,5 @@ jobs:
           INSTALL_ACCESS: ${{ inputs.install_access }}
           INSTALL_NIFI: ${{ inputs.install_nifi }}
           INSTALL_AIRFLOW: ${{ inputs.install_airflow }}
+          INSTALL_REQUESTS: ${{ inputs.install_requests }}
         run: bash deploy/bootstrap.sh

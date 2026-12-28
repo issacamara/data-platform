@@ -125,11 +125,33 @@ if [[ ${INSTALL_ACCESS:-false} == true ]]; then
   timeout --kill-after=15s 20m ansible-playbook deploy/ansible/install-access.yml "${limit[@]}"
 fi
 if [[ ${INSTALL_NIFI:-false} == true ]]; then
-  timeout --kill-after=15s 15m ansible-playbook deploy/ansible/install-nifi.yml "${limit[@]}"
+  # Read only here, not with the job's other secrets: no other command needs the storage key.
+  ozone_secrets=$(gcloud secrets versions access latest --secret=DEMO_OZONE_SECRETS \
+    --project="$TF_VAR_project" --quiet)
+  while IFS= read -r line; do
+    if [[ -n "$line" ]]; then printf '::add-mask::%s\n' "$line"; fi
+  done <<<"$ozone_secrets"
+  DEMO_OZONE_SECRETS=$ozone_secrets timeout --kill-after=15s 15m \
+    ansible-playbook deploy/ansible/install-nifi.yml "${limit[@]}"
 fi
 if [[ ${INSTALL_AIRFLOW:-false} == true ]]; then
   timeout --kill-after=15s 30m ansible-playbook deploy/ansible/install-airflow.yml "${limit[@]}"
 fi
 if [[ ${INSTALL_OPENMETADATA:-false} == true ]]; then
   timeout --kill-after=15s 35m ansible-playbook deploy/ansible/install-openmetadata.yml "${limit[@]}"
+fi
+if [[ ${INSTALL_OPENMETADATA:-false} == true || ${INSTALL_REQUESTS:-false} == true ]]; then
+  # Read only here, not with the job's other secrets: this key can write to every repo, so no other command may get it.
+  if ! request_key=$(gcloud secrets versions access latest --secret=DEMO_REQUEST_GITHUB_TOKEN \
+    --project="$TF_VAR_project" --quiet 2> "$ssh_dir/request-key-error"); then
+    # Google answers PERMISSION_DENIED for a missing secret too. The playbook then says that it is skipped.
+    if ! grep -Eq 'NOT_FOUND|PERMISSION_DENIED' "$ssh_dir/request-key-error"; then
+      cat "$ssh_dir/request-key-error" >&2
+      exit 1
+    fi
+    request_key=
+  fi
+  if [[ -n "$request_key" ]]; then printf '::add-mask::%s\n' "$request_key"; fi
+  DEMO_REQUEST_GITHUB_TOKEN=$request_key timeout --kill-after=15s 10m \
+    ansible-playbook deploy/ansible/install-requests.yml "${limit[@]}"
 fi

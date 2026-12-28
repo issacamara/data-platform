@@ -6,10 +6,24 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+REQUEST_KEY = "owner-wide-key"
+STORAGE_KEY = "made-up-storage-key"
+# Every simulated command first reports whether the request script's GitHub key or the storage key reached it.
+SPY = f"""if [[ "$(env) $*" == *{REQUEST_KEY}* ]]; then echo "${{0##*/}} $*" >> "$SEEN"; fi
+if [[ "$(env) $*" == *{STORAGE_KEY}* ]]; then echo "${{0##*/}} $*" >> "$SEEN_STORAGE"; fi
+echo "${{0##*/}}" >> "$CALLED"
+"""
 ROLES = "postgres ozone hive spark ranger trino nifi openmetadata airflow".split()
-GCLOUD = """#!/bin/bash
+GCLOUD = f"""#!/bin/bash
 set -eu
 if [[ $1 = auth ]]; then echo token; exit; fi
+if [[ $1 = secrets ]]; then
+  if [[ $* = *--secret=DEMO_OZONE_SECRETS* ]]; then echo {STORAGE_KEY}; exit; fi
+  [[ $* = *--secret=DEMO_REQUEST_GITHUB_TOKEN* ]]
+  if grep -q ERROR "$REQUEST_KEY_FILE"; then cat "$REQUEST_KEY_FILE" >&2; exit 1; fi
+  cat "$REQUEST_KEY_FILE"
+  exit
+fi
 if [[ $2 = firewall-rules ]]; then
   [[ $3 = create || $3 = delete ]]
   exit
@@ -18,11 +32,11 @@ if [[ $2 = snapshots ]]; then
   case "$3" in
     create)
       echo "snapshot $4" >> "$TRACE"
-      echo "$4 ${SNAP_STATUS} ${4##*-}" >> "$SNAPSHOTS" ;;
+      echo "$4 ${{SNAP_STATUS}} ${{4##*-}}" >> "$SNAPSHOTS" ;;
     list) cat "$SNAPSHOTS" ;;
     delete)
       shift 3
-      while [[ ${1:-} = dp-* ]]; do
+      while [[ ${{1:-}} = dp-* ]]; do
         echo "snapshot-delete $1" >> "$TRACE"
         grep -v "^$1 " "$SNAPSHOTS" > "$SNAPSHOTS.new" || true
         mv "$SNAPSHOTS.new" "$SNAPSHOTS"
@@ -33,14 +47,14 @@ if [[ $2 = snapshots ]]; then
   exit
 fi
 case "$3" in
-  list) [[ ${LEGACY:-no} = yes ]] || echo dp-openmetadata ;;
+  list) [[ ${{LEGACY:-no}} = yes ]] || echo dp-openmetadata ;;
   describe)
     if [[ $* = *accessConfigs* ]]; then
       echo 192.0.2.10
-    elif grep -qx "${4#dp-}" "$ABSENT"; then
+    elif grep -qx "${{4#dp-}}" "$ABSENT"; then
       echo "ERROR: The resource 'projects/test/zones/test/instances/$4' was not found" >&2
       exit 1
-    elif [[ $RUNNING = all || " $RUNNING " = *" ${4#dp-} "* ]]; then
+    elif [[ $RUNNING = all || " $RUNNING " = *" ${{4#dp-}} "* ]]; then
       echo RUNNING
     else
       echo TERMINATED
@@ -49,11 +63,11 @@ case "$3" in
     operation=$3
     shift 3
     vms=()
-    while [[ ${1:-} = dp-* ]]; do
+    while [[ ${{1:-}} = dp-* ]]; do
       vms+=("$1")
       shift
     done
-    echo "$operation ${vms[*]}" >> "$TRACE" ;;
+    echo "$operation ${{vms[*]}}" >> "$TRACE" ;;
   *) exit 9 ;;
 esac
 """
@@ -98,7 +112,7 @@ esac
 
 class TestLifecycle(unittest.TestCase):
     def run_action(self, action, running="", fail="", legacy=False, absent=False, seed=(),
-                   partial=(), snap_status="READY", ok=None, fresh=False, om_only=False):
+                   partial=(), snap_status="READY", ok=None, fresh=False, om_only=False, request_key=REQUEST_KEY):
         roles = [r for r in ROLES if not (legacy and r == "openmetadata")]
         with tempfile.TemporaryDirectory() as tmp:
             stubs = {
@@ -115,10 +129,17 @@ class TestLifecycle(unittest.TestCase):
             }
             for name, body in stubs.items():
                 path = Path(tmp, name)
-                path.write_text(body)
+                shebang, rest = body.split("\n", 1)
+                path.write_text(f"{shebang}\n{SPY}{rest}")
                 path.chmod(0o755)
             trace = Path(tmp, "trace")
             trace.touch()
+            seen, called = Path(tmp, "seen"), Path(tmp, "called")
+            seen.touch()
+            seen_storage = Path(tmp, "seen-storage")
+            seen_storage.touch()
+            called.touch()
+            Path(tmp, "request-key").write_text(request_key + "\n")
             gone = roles if absent is True else absent or ()
             Path(tmp, "absent").write_text("".join(f"{r}\n" for r in gone))
             # A seeded set holds a boot and data snapshot per role; a partial one only the boot snapshots.
@@ -133,12 +154,15 @@ class TestLifecycle(unittest.TestCase):
                 "test",
             )
             env.update(PATH=tmp + ":" + os.environ["PATH"], RUNNER_TEMP=tmp, TRACE=str(trace),
+                       SEEN=str(seen), SEEN_STORAGE=str(seen_storage), CALLED=str(called), REQUEST_KEY_FILE=str(Path(tmp, "request-key")),
                        RUNNING=running, FAIL_STAGE=fail, LEGACY="yes" if legacy else "no",
                        ABSENT=str(Path(tmp, "absent")), SNAPSHOTS=str(Path(tmp, "snapshots")),
                        SNAP_STATUS=snap_status, FRESH=str(fresh).lower(),
                        OPENMETADATA_ONLY=str(om_only).lower())
             result = subprocess.run(["/bin/bash", "deploy/lifecycle.sh", action], cwd=ROOT, env=env)
             self.assertEqual(result.returncode == 0, ok if ok is not None else not fail)
+            self.saw_key, self.called = seen.read_text().splitlines(), set(called.read_text().split())
+            self.saw_storage_key = seen_storage.read_text().splitlines()
             return trace.read_text().splitlines()
 
     def test_cold_start(self):
@@ -258,13 +282,42 @@ class TestLifecycle(unittest.TestCase):
         others = tuple(r for r in ROLES if r not in ("postgres", "openmetadata", "airflow"))
         steps = self.run_action("deploy", absent=True, om_only=True)
         self.assertEqual([s for s in steps if s.startswith("install-")], [
-            "install-core.yml", "install-openmetadata.yml"])
+            "install-core.yml", "install-openmetadata.yml", "install-requests.yml"])
         # Stop and start work it out from the VMs, without the input.
         steps = self.run_action("stop", running="all", absent=others)
         self.assertEqual(len([s for s in steps if s.startswith("snapshot dp-")]), 6)
         steps = self.run_action("start", absent=others)
         self.assertEqual([s for s in steps if s.startswith("start-services ")], [
             "start-services postgres", "start-services openmetadata"])
+
+    def test_only_the_request_playbook_gets_the_github_key(self):
+        for case in ({}, {"om_only": True}):
+            with self.subTest(case):
+                steps = self.run_action("deploy", absent=True, **case)
+                self.assertIn("install-requests.yml", steps)
+                command, = self.saw_key
+                self.assertRegex(command, r"^timeout .* ansible-playbook deploy/ansible/install-requests\.yml ")
+                self.assertLessEqual({"gcloud", "terraform", "ansible-playbook", "curl", "timeout"}, self.called)
+        # Values read there reach every later step of the job.
+        for path in [*ROOT.glob(".github/workflows/*.yml"), ROOT / "deploy/lifecycle.sh"]:
+            if path.name != "openmetadata-checks.yml":
+                self.assertNotIn("DEMO_REQUEST_GITHUB_TOKEN", path.read_text(), path.name)
+
+    def test_only_the_nifi_playbook_gets_the_storage_key(self):
+        self.run_action("deploy", absent=True)
+        command, = self.saw_storage_key
+        self.assertRegex(command, r"^timeout .* ansible-playbook deploy/ansible/install-nifi\.yml ")
+        for path in [*ROOT.glob(".github/workflows/*.yml"), ROOT / "deploy/lifecycle.sh"]:
+            self.assertNotIn("DEMO_OZONE_SECRETS", path.read_text(), path.name)
+
+    def test_request_key_not_configured(self):
+        for error, ok in (("NOT_FOUND", True), ("PERMISSION_DENIED", True), ("UNAVAILABLE", False)):
+            with self.subTest(error):
+                steps = self.run_action("deploy", absent=True, om_only=True, ok=ok,
+                                        request_key=f"ERROR: (gcloud.secrets.versions.access) {error}: no")
+                # Without a key the playbook says that it is skipped; an outage must not pass for a missing key.
+                self.assertEqual("install-requests.yml" in steps, ok)
+                self.assertEqual(self.saw_key, [])
 
     def test_openmetadata_only_refuses_to_narrow_a_full_stack(self):
         for case in ({"running": "all"}, {"absent": True, "seed": ("20260101t000000",)}):
