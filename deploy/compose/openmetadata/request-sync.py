@@ -20,7 +20,7 @@ BOT = "request-sync"
 LABEL = "data-request"
 KIT = f"{OWNER}/data-product-kit"
 # Must be the commit of the released kit version before the first deployment: this one has no request_file question yet.
-KIT_REF = "83ee090efb2d500f0ce00bfa852c34bed7d210ba"
+KIT_REF = "039261f7dc5f7aef4da598691b594db44bcf5b63"
 COPIER = "copier@9.19.1"
 # Copier and the kit's own tools run next to the GitHub key: no package published after this date.
 PACKAGES_BEFORE = "2026-12-13T00:00:00Z"

@@ -288,7 +288,7 @@ The installer migrates a dedicated PostgreSQL database, starts OpenMetadata agai
 
 Every 5 minutes, `data-requests.timer` on `dp-openmetadata` runs [`request-sync.py`](deploy/compose/openmetadata/request-sync.py). For each decided data request it creates the GitHub project, if the product is new, and opens an issue. It needs a GitHub key. Without one, the deploy skips this part, says so, and changes nothing.
 
-Before the first use, set `KIT_REF` in the script to the commit of the released data product kit. The current value has no `request_file` question yet.
+`KIT_REF` in the script pins the commit of the data product kit that generates projects. It must be a commit with the `request_file` question.
 
 1. Create a fine-grained personal access token on the account that owns the repos, with access to **all repositories**, because it must reach the ones it creates. Repository permissions: **Administration**, **Contents**, **Workflows**, **Issues**, **Environments** and **Variables** read and write, **Metadata** read.
 2. Apply `infra/gcp/bootstrap`, which creates the empty secret `DEMO_REQUEST_GITHUB_TOKEN`. Only the bootstrap account can read it. Unlike the other secrets, [`remote.sh`](deploy/remote.sh) reads it just before installing the script, so no other step or command of the job receives it.
