@@ -39,7 +39,7 @@
     {
       "type": "automatedTask", "subType": "checkEntityAttributesTask", "name": "CheckContent",
       "displayName": "Are the tables consistent?",
-      "description": "Every cell is filled, columns are Public or Internal, and the three lists name the same tables. No product, table or column name contains todo, and area and product name have at most 59 characters together (substr -60 is empty below 60). Each reduce starts from the allowed names and empties them at the first unknown one.",
+      "description": "Every cell is filled, columns are Public or Internal, and the three lists name the same tables. No product, table or column name contains todo, and area and product name have at most 59 characters together (substr -60 is empty below 60). Product, area, table and column names match ^[a-z][a-z0-9_]{0,39}$, checked one position at a time (substr is empty past the end, and empty is in any text). No table is listed twice, nor a column in one table. Each reduce starts from the text or list to check and empties it at the first fault.",
       "config": {"rules": {"and": [
         {"!": [{"in": ["todo", {"var": "name"}]}]},
         {"!": [{"substr": [{"cat": [{"var": "domains.0.name"}, {"var": "name"}]}, -60]}]},
@@ -55,6 +55,31 @@
           {"isPropertySet": [{"var": ""}, "Meaning or calculation"]},
           {"in": [{"var": "Classification"}, ["Public", "Internal"]]}
         ]}]},
+        {"all": [
+          {"merge": [{"var": "name"}, {"var": "domains.0.name"},
+            {"map": [{"var": "extension.goldTables.rows"}, {"var": "Table"}]},
+            {"map": [{"var": "extension.goldColumns.rows"}, {"var": "Column"}]}]},
+          {"and": [
+            {"in": [{"substr": [{"var": ""}, 0, 1]}, "abcdefghijklmnopqrstuvwxyz"]},
+            {"!": [{"substr": [{"var": ""}, -41]}]},
+            {"!!": {"reduce": [
+              [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+               21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39],
+              {"if": [{"in": [{"substr": [{"var": "accumulator"}, {"var": "current"}, 1]}, "abcdefghijklmnopqrstuvwxyz0123456789_"]},
+                {"var": "accumulator"}, ""]},
+              {"var": ""}]}}
+          ]}
+        ]},
+        {"!!": {"reduce": [{"var": "extension.goldTables.rows"},
+          {"if": [
+            {"and": [{"var": "accumulator"}, {"!": [{"in": [{"cat": [",", {"var": "current.Table"}, ","]}, {"var": "accumulator"}]}]}]},
+            {"cat": [{"var": "accumulator"}, {"var": "current.Table"}, ","]}, ""]},
+          ","]}},
+        {"!!": {"reduce": [{"var": "extension.goldColumns.rows"},
+          {"if": [
+            {"and": [{"var": "accumulator"}, {"!": [{"in": [{"cat": [",", {"var": "current.Table"}, ".", {"var": "current.Column"}, ","]}, {"var": "accumulator"}]}]}]},
+            {"cat": [{"var": "accumulator"}, {"var": "current.Table"}, ".", {"var": "current.Column"}, ","]}, ""]},
+          ","]}},
         {"all": [{"var": "extension.qualityMetrics.rows"}, {"and": [
           {"isPropertySet": [{"var": ""}, "Table"]},
           {"isPropertySet": [{"var": ""}, "What is checked"]},
@@ -118,8 +143,22 @@
     },
     {
       "type": "automatedTask", "subType": "checkEntityAttributesTask", "name": "CheckGroup",
-      "displayName": "Is the access group set?",
-      "config": {"rules": {"isPropertySet": [{"var": "extension"}, "accessGroup"]}},
+      "displayName": "Is the access group valid?",
+      "description": "Also refuses a group with characters the request script refuses, or longer than 64, the last position looked at.",
+      "config": {"rules": {"and": [
+        {"isPropertySet": [{"var": "extension"}, "accessGroup"]},
+        {"in": [{"substr": [{"var": "extension.accessGroup"}, 0, 1]}, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"]},
+        {"!": [{"substr": [{"var": "extension.accessGroup"}, -65]}]},
+        {"!!": {"reduce": [
+          [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+           21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+           41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60,
+           61, 62, 63],
+          {"if": [{"in": [{"substr": [{"var": "accumulator"}, {"var": "current"}, 1]},
+              "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-"]},
+            {"var": "accumulator"}, ""]},
+          {"var": "extension.accessGroup"}]}}
+      ]}},
       "inputNamespaceMap": {"relatedEntity": "global"}
     },
     {

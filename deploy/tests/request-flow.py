@@ -5,6 +5,7 @@ import json
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 API = "http://127.0.0.1:8585/api/v1"
@@ -61,12 +62,12 @@ def bot_token(admin):
     return ok(admin, "GET", f"users/token/{bot_id}")["JWTToken"]
 
 
-def new_request(admin, owner, fields, prefix="request"):
+def new_request(admin, owner, fields, prefix="request", area="demo"):
     """Create a data request as its owner, then fill in its form."""
-    ok(admin, "PUT", "domains", {"name": "demo", "description": "demo", "domainType": "Aggregate"})
+    ok(admin, "PUT", "domains", {"name": area, "description": "demo", "domainType": "Aggregate"})
     owner_id = ok(admin, "GET", "users/name/data-product-owner")["id"]
     product = ok(owner, "POST", "dataProducts", {
-        "name": f"{prefix}_{time.time_ns()}", "description": "A data request", "domains": ["demo"],
+        "name": f"{prefix}_{time.time_ns()}", "description": "A data request", "domains": [area],
         "owners": [{"id": owner_id, "type": "user"}]})
     ok(owner, "PATCH", f"dataProducts/{product['id']}", [{"op": "add", "path": "/extension", "value": fields}])
     return product
@@ -108,10 +109,10 @@ def with_row(field, **cells):
     return table
 
 
-def two_rows(field):
-    """A table of the complete form with a second row, for the table usage_monthly."""
+def two_rows(field, name="usage_monthly"):
+    """A table of the complete form with a second row, for another table unless named."""
     table = copy.deepcopy(OWNER_FIELDS[field])
-    table["rows"].append({**table["rows"][0], "Table": "usage_monthly"})
+    table["rows"].append({**table["rows"][0], "Table": name})
     return table
 
 
@@ -129,11 +130,25 @@ INCOMPLETE = {
     "a table named todo": ready_fields(**{
         field: with_row(field, Table="todo_monthly") for field in ("goldTables", "goldColumns", "qualityMetrics")}),
     "a column named todo": ready_fields(goldColumns=with_row("goldColumns", Column="todo_rate")),
+    "a table named Churn Monthly": ready_fields(**{
+        field: with_row(field, Table="Churn Monthly") for field in ("goldTables", "goldColumns", "qualityMetrics")}),
+    "a column named Churn Rate": ready_fields(goldColumns=with_row("goldColumns", Column="Churn Rate")),
+    "a column with an accent": ready_fields(goldColumns=with_row("goldColumns", Column="qualit\u00e9")),
+    "a column that starts with a digit": ready_fields(goldColumns=with_row("goldColumns", Column="1_rate")),
+    "a column of 41 characters": ready_fields(goldColumns=with_row("goldColumns", Column="c" * 41)),
+    "a table listed twice": ready_fields(goldTables=two_rows("goldTables", "churn_monthly")),
+    "a column listed twice": ready_fields(goldColumns=two_rows("goldColumns", "churn_monthly")),
     "ready is No": ready_fields(readyForReview=["No"]),
 }
-# The area is `demo` and the number after the prefix has 19 digits.
-LONGEST = "a" * 35
-BAD_NAMES = {"a product named todo": "todo", "area and name of 60 characters": LONGEST + "a"}
+# `_` and 19 digits follow the prefix: a name of 40 characters.
+LONGEST = {"prefix": "a" * 20, "area": "a" * 19}
+BAD_NAMES = {
+    "a product named todo": {"prefix": "todo"},
+    "a product named Churn Rate": {"prefix": "Churn Rate"},
+    "a product name of 41 characters": {"prefix": "a" * 21},
+    "an area named Demo Area": {"area": "Demo Area"},
+    "area and name of 60 characters": {**LONGEST, "area": "a" * 20},
+}
 
 
 def workflow():
@@ -146,7 +161,7 @@ def workflow():
         return ok(admin, "GET", f"dataProducts/{product['id']}")["entityStatus"]
 
     def tasks(product):
-        query = f"tasks?aboutEntity={product['fullyQualifiedName']}&statusGroup=open"
+        query = f"tasks?aboutEntity={urllib.parse.quote(product['fullyQualifiedName'])}&statusGroup=open"
         return ok(admin, "GET", query)["data"]
 
     def wait_status(product, expected):
@@ -187,18 +202,21 @@ def workflow():
         writer = decided["updatedBy"], decided.get("impersonatedBy")
         assert writer == ("data-governor", "governance-bot"), f"{final} was written by {writer}"
 
-    def submit(prefix="request"):
-        product = new_request(admin, owner, ready_fields(), prefix)
+    def submit(fields=None, **names):
+        product = new_request(admin, owner, fields or ready_fields(), **names)
         wait_status(product, "In Review")
         return product, wait_task(product)
 
     incomplete = {what: new_request(admin, owner, fields) for what, fields in INCOMPLETE.items()}
-    incomplete.update({what: new_request(admin, owner, ready_fields(), prefix) for what, prefix in BAD_NAMES.items()})
+    incomplete.update({what: new_request(admin, owner, ready_fields(), **names)
+                       for what, names in BAD_NAMES.items()})
     draft = incomplete["ready is No"]
     refused(owner, "PATCH", f"dataProducts/{draft['id']}", approve, "the owner approved a draft")
 
-    product, task = submit(LONGEST)
-    assert len("demo" + product["name"]) == 59, product["name"]
+    # Two tables may have a column of the same name.
+    tables = {field: two_rows(field) for field in ("goldTables", "goldColumns", "qualityMetrics")}
+    product, task = submit(ready_fields(**tables), **LONGEST)
+    assert len(product["name"]) == 40, product["name"]
     path = f"dataProducts/{product['id']}"
     refused(owner, "PATCH", path, approve, "the owner approved a request in review")
     # The later complete request is in review, so these were looked at too; leave slow ones some time.
@@ -233,10 +251,15 @@ def workflow():
             "the requester gave the task to a colleague")
     refused(owner, "POST", f"tasks/{given_task['id']}/close", {}, "the requester closed the task")
 
-    # New product: only with an access group.
-    decide(task, "new")
-    task = wait_task(product, task["id"])
-    assert status(product) == "In Review"
+    # New product: only with a valid access group.
+    decided = []
+    for group in (None, "Retention team"):
+        if group:
+            fill(product, "accessGroup", group)
+        decide(task, "new")
+        decided.append(task["id"])
+        task = wait_task(product, *decided)
+        assert status(product) == "In Review", f"approved with access group {group}"
     fill(product, "accessGroup", "grp_retention")
     decide(task, "new")
     wait_status(product, "Approved")

@@ -24,7 +24,8 @@
       when: github_key | length == 0
       ansible.builtin.debug:
         msg: >-
-          Skipped: DEMO_REQUEST_GITHUB_TOKEN is not configured, so decided data requests do not reach GitHub.
+          Skipped: DEMO_REQUEST_GITHUB_TOKEN is not configured, or this deploy may not read it (PERMISSION_DENIED),
+          so decided data requests do not reach GitHub.
           See "Data requests" in DEPLOYMENT.md.
 
     - name: Stop here without a GitHub key
@@ -134,7 +135,7 @@
           LoadCredential=github-token:{{ keys }}/github-token
           LoadCredential=openmetadata-token:{{ keys }}/openmetadata-token
           ExecStart=/bin/sh -euc 'GH_TOKEN=$$(cat %d/github-token); OM_TOKEN=$$(cat %d/openmetadata-token); \
-            export GH_TOKEN OM_TOKEN; exec /usr/bin/python3 /opt/platform/request-sync.py'
+            export GH_TOKEN OM_TOKEN; exec /usr/bin/python3 -u /opt/platform/request-sync.py'
           TimeoutStartSec=10min
 
     - name: Describe the timer

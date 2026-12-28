@@ -161,6 +161,8 @@ class RequestTest(unittest.TestCase):
             "goldTables, Table: contains todo": product(goldTables=rows(tables, ["my_todo", "x"])),
             "goldColumns, Column: contains todo": product(
                 goldColumns=rows(columns, ["churn_monthly", "rate_todo", "m", "Public"])),
+            "goldColumns: a column is listed twice": product(goldColumns=rows(
+                columns, ["churn_monthly", "a", "m", "Public"], ["churn_monthly", "a", "other", "Public"])),
             "domain and name: longer than 59 characters": {
                 **product(), "name": "n" * 40, "domains": [{"name": "d" * 20}]},
         }
@@ -295,11 +297,24 @@ class SyncTest(unittest.TestCase):
                 self.assertEqual(om.writes, [])
 
     def test_nothing_to_do(self):
-        for value in (product("In Review"), product(requestIssue=ISSUE), product(readyForReview=["No"]),
+        for value in (product("In Review"), product(readyForReview=["No"]),
                       {**product(), "extension": None}):
             om, gh = OM(value), GH()
             self.assertEqual(run(om, gh), (0, ""))
             self.assertEqual((om.writes, gh.calls), ([], []))
+
+    def test_issue_filled_in_by_hand_is_logged(self):
+        for status in ("In Review", "Approved"):
+            om, gh = OM(product(status, requestIssue="https://example.org/mine")), GH()
+            failed, output = run(om, gh)
+            self.assertEqual((failed, om.writes, gh.calls), (0, [], []))
+            self.assertIn("request req-1: skipped", output)
+            self.assertNotIn("example.org", output)
+        # An owner's later edit does not make the script's own link look filled in by hand.
+        om = OM({**product(requestIssue=ISSUE), "updatedBy": "data-product-owner"})
+        om.history["req-1"][1:1] = [{**product(requestIssue=ISSUE), "updatedBy": "request-sync"}]
+        om.history["req-1"][2] = product()
+        self.assertEqual(run(om, GH()), (0, ""))
 
     def test_text_is_inert(self):
         metrics = rows(["Table", "What is checked", "Dimension", "Target"], ["churn_monthly", NASTY, NASTY, NASTY])
@@ -331,6 +346,7 @@ class Hub:
         # Commit messages newest first; None when the repo does not exist.
         self.commits, self.crash = commits, crash
         self.commands, self.issues, self.sent, self.local = [], [], None, None
+        self.kit_knows_requests = True
 
     def gh(self, args, stdin=None):
         self.commands.append((["gh", *args], {}))
@@ -356,7 +372,9 @@ class Hub:
             data = next(arg for arg in args if arg.startswith("request_file=")).split("=", 1)[1]
             self.sent = json.loads(Path(data).read_text(encoding="utf-8"))
             assert not data.startswith(args[-1]), "request.json is inside the project"
-            Path(args[-1]).mkdir()
+            saved = Path(args[-1], "requests", f"{self.sent['requestId'] if self.kit_knows_requests else 'orders-sample'}.json")
+            saved.parent.mkdir(parents=True)
+            saved.touch()
         elif args[0] == "bash":
             self.commits = self.commits or []
         elif args[:2] == ["git", "commit"]:
@@ -474,6 +492,22 @@ class RepoTest(unittest.TestCase):
             self.assertNotIn("someone", output)
             self.assertIn(NASTY.replace("\r", "\n"), details.read_text(encoding="utf-8"))
 
+    def test_kit_error_is_deleted_once_the_request_succeeds(self):
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}):
+            mine, other = Path(home, "kit-error-req-1.txt"), Path(home, "kit-error-req-2.txt")
+            mine.touch()
+            other.touch()
+            hub = Hub()
+            self.assertEqual(run(OM(product()), hub.gh, hub.create)[0], 0)
+            self.assertEqual((mine.exists(), other.exists()), (False, True))
+
+    def test_kit_that_ignores_the_request(self):
+        om, hub = OM(product()), Hub()
+        hub.kit_knows_requests = False
+        failed, output = run(om, hub.gh, hub.create)
+        self.assertEqual((failed, om.writes, hub.commits, hub.named("bash"), hub.named("git")), (1, [], None, [], []))
+        self.assertIn("KIT_REF", output)
+
     def test_real_git_and_what_each_command_receives(self):
         """Real git against a local folder in place of GitHub; gh and uvx are small stand-ins."""
         with tempfile.TemporaryDirectory() as folder:
@@ -484,7 +518,8 @@ class RepoTest(unittest.TestCase):
             (home / ".gitconfig").write_text(f'[url "{home}/issacamara/"]\n\tinsteadOf = https://github.com/issacamara/\n')
             (tools / "gh").write_text("#!/bin/sh\nexit 0\n")
             (tools / "uvx").write_text(
-                "#!/bin/bash\nset -e\nproject=${!#}\nmkdir -p $project/deploy/scripts\ncd $project\ngit init -q\n"
+                "#!/bin/bash\nset -e\nproject=${!#}\nmkdir -p $project/deploy/scripts $project/requests\ncd $project\n"
+                "touch requests/req-1.json requests/req-2.json\ngit init -q\n"
                 "cat > deploy/scripts/create_github_repo.sh <<'END'\n"
                 f"[ -d {remote} ] || git init -q --bare {remote}\n"
                 "git checkout -q -B main\ngit add -A\ngit commit -q -m 'chore: generated'\nEND\n")

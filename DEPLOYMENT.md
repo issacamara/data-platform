@@ -276,11 +276,14 @@ So that nobody approves their own data request, `data-citizen` and `data-product
 
 If a member of the office closes a request's task instead of deciding, the request stays **In Review** and nobody can change its status. The office cannot delete it. An admin replaces the request's reviewers with themselves, then deletes it, which is permanent. The requester files it again.
 
+A governor who edits a **Draft** or **Rejected** request that is still ready for review becomes the one who filed it, and cannot decide it. Another member of the office must.
+
 A stack that still has a `dp-catalog` VM cannot be upgraded in place: the new VM would get new keys that do not match the existing database. Run **Demo platform → destroy** (this erases all demo data), apply the bootstrap IAM module, then deploy.
 
 Back up this directory alongside PostgreSQL. It holds the DB login, JWT signing keys, and Fernet encryption key.
 
-The installer migrates a dedicated PostgreSQL database, starts OpenMetadata against private OpenSearch, and runs a one-shot Trino metadata scan with the existing Ranger analyst login. It checks search for `trino.lakehouse.install.allowed`. Redeploy to refresh metadata. Start checks that the server and search are healthy before releasing Airflow.
+The installer migrates a dedicated PostgreSQL database, starts OpenMetadata against private OpenSearch, and runs a one-shot Trino metadata scan with the existing Ranger analyst login. It checks search for `trino.lakehouse.install.allowed`. Redeploy to refresh metadata. Start checks that the server and search are healthy before releasing Airflow. An installation from before the service was renamed keeps its old `demo-trino` service next to `trino`: an admin deletes it by hand.
+
 ### Data requests
 
 Every 5 minutes, `data-requests.timer` on `dp-openmetadata` runs [`request-sync.py`](deploy/compose/openmetadata/request-sync.py). For each decided data request it creates the GitHub project, if the product is new, and opens an issue. It needs a GitHub key. Without one, the deploy skips this part, says so, and changes nothing.
@@ -296,7 +299,20 @@ This token can write to every repo of the account. On the VM it is in `/etc/data
 
 Copier, which generates the project, gets no key but runs as the same system user as the script, so malicious code in it or in the kit could still read the keys. The kit's own `create_github_repo.sh`, inside the generated project, also runs with the GitHub key. This is accepted for the demo, with pinned versions. The remedy is to generate projects in a separate service that has no credentials.
 
-On the VM, `systemctl list-timers data-requests.timer` shows the next run and `sudo journalctl -u data-requests` what each run did. A run with a failed request ends as failed, and the next one tries again. The log names the field of a refused request. When the kit itself refuses one, its message can quote the request, so the log only names the file that holds it, `/var/cache/data-requests/kit-error-<request id>.txt`, which needs `sudo`. Data product, table and column names cannot contain `todo`, and the area and product name can have 59 characters together: the form's check stops such a request before it reaches the office. A name conflict means that `dp-<area>-<name>` exists and was not created for this request: the script leaves it alone. To pause, run `sudo systemctl disable --now data-requests.timer`; the next deploy turns it back on.
+On the VM, `systemctl list-timers data-requests.timer` shows the next run and `sudo journalctl -u data-requests` what each run did. A run with a failed request ends as failed, and the next one tries again. The log names the field of a refused request. When the kit itself refuses one, its message can quote the request, so the log only names the file that holds it, `/var/cache/data-requests/kit-error-<request id>.txt`, which needs `sudo`. A request whose **Request issue** was filled in by hand is skipped, and the log says so: empty the field to go on.
+
+When a request is sent for review, the workflow checks that:
+
+- business area, data product, table and column names have at most 40 lowercase letters, digits and `_`, and start with a letter;
+- data product, table and column names do not contain `todo`;
+- the area and product name have at most 59 characters together;
+- no table is listed twice, nor a column twice in one table.
+
+A request that fails does not reach the office, and a few minutes later the script sets **Ready for review** back to **No**. A **New product** decision also needs an access group of at most 64 letters, digits, `_`, `.` and `-` that starts with a letter; otherwise the office gets the task again.
+
+The content is not checked again after submission, so an edit during the review can still get a bad value approved. The script then refuses the request at every run. It reads the version the office decided on, so correcting the request changes nothing. An admin deletes it, which is permanent, and the requester files it again. Also delete its `kit-error` file, if any: the script only deletes it when the same request succeeds.
+
+A name conflict means that `dp-<area>-<name>` exists and was not created for this request: the script leaves it alone. To pause, run `sudo systemctl disable --now data-requests.timer`; the next deploy turns it back on.
 
 ### Data product quality jobs
 

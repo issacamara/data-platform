@@ -16,6 +16,7 @@ from pathlib import Path
 API = "http://127.0.0.1:8585/api/v1"
 OWNER = "issacamara"
 OFFICE = "DataGovernanceOffice"
+BOT = "request-sync"
 LABEL = "data-request"
 KIT = f"{OWNER}/data-product-kit"
 # Must be the commit of the released kit version before the first deployment: this one has no request_file question yet.
@@ -157,6 +158,8 @@ def to_request(product):
     for field, listed in (("goldColumns", columns), ("qualityMetrics", metrics)):
         if {matching(row.get("Table"), IDENTIFIER, f"{field}, Table") for row in listed} != set(tables):
             raise ValueError(f"{field}: tables differ from goldTables")
+    if len({(row["Table"], row.get("Column")) for row in columns}) != len(columns):
+        raise ValueError("goldColumns: a column is listed twice in one table")
     for row in columns:
         classification = matching(row.get("Classification"), "Public|Internal", "goldColumns, classification")
         tables[row["Table"]]["columns"].append({
@@ -266,6 +269,11 @@ def repository(url, field):
     return found[1]
 
 
+def kit_error(request_id):
+    """The file that holds why the kit refused a request."""
+    return Path(os.environ["HOME"], f"kit-error-{request_id}.txt")
+
+
 def handle(om, gh, product, create_repo):
     """Open the issue of a decided request and return its link."""
     try:
@@ -291,13 +299,27 @@ def handle(om, gh, product, create_repo):
         repo = repository(url, "repository")
         om.set(product["id"], "repository", url)
     link = ensure_issue(gh, repo, request)
+    kit_error(product["id"]).unlink(missing_ok=True)  # of an earlier run; it can quote the request
     om.set(product["id"], "requestIssue", link)
     return link
 
 
 def ready(product):
-    extension = product.get("extension") or {}
-    return chosen(extension, "readyForReview") == "Yes" and not extension.get("requestIssue")
+    return chosen(product.get("extension") or {}, "readyForReview") == "Yes"
+
+
+def issue(product):
+    return (product.get("extension") or {}).get("requestIssue")
+
+
+def issue_writer(om, product):
+    """Who set the request's current issue link."""
+    writer = None
+    for version in om.versions(product["id"]):
+        if issue(version) != issue(product):
+            break
+        writer = version.get("updatedBy")
+    return writer
 
 
 def stale(product, now):
@@ -316,7 +338,11 @@ def sync(om, gh, now, create_repo):
             continue
         ident, status = product["id"], product.get("entityStatus")
         try:
-            if status in ("Approved", "Archived"):
+            if issue(product):
+                # OpenMetadata has no right for one custom field, so an owner can fill in this one.
+                if issue_writer(om, product) != BOT:
+                    print(f"request {ident}: skipped: its Request issue was not set by this script, empty it to go on")
+            elif status in ("Approved", "Archived"):
                 print(f"request {ident}: issue {handle(om, gh, product, create_repo)}")
             elif stale(product, now.timestamp()):
                 # The list may be old by now: resetting a request sent to review would lose its approval.
@@ -381,10 +407,13 @@ def create_repo(gh, run, request, workdir):
             **git_setting(f"url.{kit}.insteadOf", kit_url))
     except CommandFailed as error:
         # Its message can quote the request, so it goes to a file that only root and this service can read, not to the log.
-        details = Path(cache, f"kit-error-{request['requestId']}.txt")
+        details = kit_error(request["requestId"])
         details.write_text(error.errors, encoding="utf-8")
         raise CommandFailed(f"the kit refused the request or could not run ({error}); root can read why in {details}"
                             ) from None
+    # A kit without the request_file question ignores the request and generates its sample.
+    if not (project / f"requests/{request['requestId']}.json").is_file():
+        raise RuntimeError("the kit did not use the request: KIT_REF must be a version with the request_file question")
 
     key = {"GH_TOKEN": os.environ["GH_TOKEN"]}
     person = {f"GIT_{role}_{field}": value for role in ("AUTHOR", "COMMITTER")
