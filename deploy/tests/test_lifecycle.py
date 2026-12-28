@@ -36,6 +36,7 @@ fi
 if [[ $2 = snapshots ]]; then
   case "$3" in
     create)
+      [[ " $* " = *" --storage-location=$TF_VAR_region "* ]] || exit 9
       echo "snapshot $4" >> "$TRACE"
       echo "$4 ${{SNAP_STATUS}} ${{4##*-}}" >> "$SNAPSHOTS" ;;
     list) cat "$SNAPSHOTS" ;;

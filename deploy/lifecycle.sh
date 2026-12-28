@@ -107,6 +107,7 @@ complete_snapshot_stamps() {
   awk -v n="$expected" '$2 == "READY" {c[$3]++} END {for (s in c) if (c[s] == n) print s}' <<<"$table" | sort
 }
 
+# Stored in the disks' region: the default multi-region costs more and bills every upload and restore.
 snapshot_disks() {
   local role kind disk pid pids=() failed=0
   for role in "${roles[@]}"; do
@@ -114,7 +115,7 @@ snapshot_disks() {
       disk=dp-$role
       if [[ $kind == data ]]; then disk=dp-$role-data; fi
       gcloud compute snapshots create "dp-$role-$kind-$stamp" --source-disk="$disk" \
-        --source-disk-zone="$TF_VAR_zone" --labels="dp_demo=true,dp_set=$stamp" \
+        --source-disk-zone="$TF_VAR_zone" --storage-location="$TF_VAR_region" --labels="dp_demo=true,dp_set=$stamp" \
         --project="$TF_VAR_project" --quiet &
       pids+=($!)
     done
