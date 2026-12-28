@@ -9,6 +9,8 @@ services:
       - ./config.properties:/etc/trino/config.properties:ro
       - ./password-authenticator.properties:/etc/trino/password-authenticator.properties:ro
       - ./password.db:/etc/trino/password.db:ro
+      - ./group-provider.properties:/etc/trino/group-provider.properties:ro
+      - ./group.txt:/etc/trino/group.txt:ro
       - ./access-control.properties:/etc/trino/access-control.properties:ro
       - ./ranger-trino-security.xml:/etc/trino/ranger-trino-security.xml:ro
       - ./catalog:/etc/trino/catalog:ro

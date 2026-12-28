@@ -123,6 +123,9 @@ if [[ ${INSTALL_ANALYTICS:-false} == true ]]; then
 fi
 if [[ ${INSTALL_ACCESS:-false} == true ]]; then
   timeout --kill-after=15s 20m ansible-playbook deploy/ansible/install-access.yml "${limit[@]}"
+  # Products read the logins from Secret Manager, so it must hold the fixed demo password the platform runs with.
+  printf '%s' '{"analyst":"Admin1234567","ranger_admin":"Admin1234567","airflow_admin":"Admin1234567"}' |
+    python3 deploy/sync-secret.py "$TF_VAR_project" DEMO_ACCESS_PASSWORDS
 fi
 if [[ ${INSTALL_NIFI:-false} == true ]]; then
   # Read only here, not with the job's other secrets: no other command needs the storage key.
@@ -133,12 +136,13 @@ if [[ ${INSTALL_NIFI:-false} == true ]]; then
   done <<<"$ozone_secrets"
   DEMO_OZONE_SECRETS=$ozone_secrets timeout --kill-after=15s 15m \
     ansible-playbook deploy/ansible/install-nifi.yml "${limit[@]}"
+  printf '%s' '{"admin_password":"Admin1234567"}' | python3 deploy/sync-secret.py "$TF_VAR_project" DEMO_NIFI_SECRETS
 fi
 if [[ ${INSTALL_AIRFLOW:-false} == true ]]; then
   timeout --kill-after=15s 30m ansible-playbook deploy/ansible/install-airflow.yml "${limit[@]}"
 fi
 if [[ ${INSTALL_OPENMETADATA:-false} == true ]]; then
-  timeout --kill-after=15s 35m ansible-playbook deploy/ansible/install-openmetadata.yml "${limit[@]}"
+  STORE_PUBLISHER_TOKEN=true timeout --kill-after=15s 35m ansible-playbook deploy/ansible/install-openmetadata.yml "${limit[@]}"
 fi
 if [[ ${INSTALL_OPENMETADATA:-false} == true || ${INSTALL_REQUESTS:-false} == true ]]; then
   # Read only here, not with the job's other secrets: this key can write to every repo, so no other command may get it.

@@ -150,7 +150,7 @@
         argv: "{{ ['docker', 'compose', 'run', '--rm', 'migrate', './bootstrap/openmetadata-ops.sh', 'create-user',
                    '--user', item ~ '@open-metadata.org', '--password', demo_password]
                   + (['--admin'] if item == 'om-admin' else []) }}"
-      loop: [om-admin, data-citizen, data-product-owner, data-governor]
+      loop: [om-admin, data-governor, marketing-owner, marketing-citizen, network-owner, network-citizen]
       no_log: true
 
     - name: Wait for OpenMetadata API health
@@ -169,12 +169,25 @@
       register: login
       no_log: true
 
-    - name: Give the demo accounts their roles and team
+    - name: Give the demo accounts their roles and create the publisher bot
       ansible.builtin.command:
         argv: [python3, "-"]
         stdin: "{{ lookup('file', '../compose/openmetadata/seed-users.py') }}"
       environment:
         OM_TOKEN: "{{ login.json.accessToken }}"
+      register: publisher_token
+      no_log: true
+
+    - name: Store the publisher bot token for data products
+      when: lookup('ansible.builtin.env', 'STORE_PUBLISHER_TOKEN') == 'true'
+      delegate_to: localhost
+      become: false
+      ansible.builtin.command:
+        argv: [python3, ../sync-secret.py, "{{ lookup('ansible.builtin.env', 'TF_VAR_project') }}", DEMO_PRODUCT_SECRETS]
+        stdin: "{{ {'openmetadata_jwt': publisher_token.stdout | trim} | to_json }}"
+        chdir: "{{ playbook_dir }}"
+      register: publisher_stored
+      changed_when: publisher_stored.stdout is search('Added')
       no_log: true
 
     - name: Create the data request form, its approval workflow and its bot

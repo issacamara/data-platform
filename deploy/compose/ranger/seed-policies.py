@@ -7,6 +7,13 @@ from urllib.parse import urlencode
 from urllib.request import ProxyHandler, Request, build_opener
 
 
+# Members are set in Trino (compose/trino/group.txt); Ranger only has to know the names.
+GROUPS = ["grp_marketing_consumers", "grp_network_consumers"]
+DEMO_USERS = ["marketing-owner", "marketing-citizen", "network-owner", "network-citizen"]
+# What the groups need to connect and browse. Reading a table is granted by each data product.
+FOR_GROUPS = {"demo-analyst-execute", "demo-analyst-catalog", "demo-analyst-catalog-metadata"}
+
+
 def main():
     admin_password = sys.stdin.readline().rstrip("\n")
     if not admin_password:
@@ -47,6 +54,13 @@ def main():
             method="POST",
             payload={"name": "analyst"},
         )
+
+    for user in DEMO_USERS:
+        if not any(found["name"] == user for found in api(f"/service/xusers/users?name={user}")["vXUsers"]):
+            api("/service/xusers/users/external", method="POST", payload={"name": user})
+    for group in GROUPS:
+        if not any(found["name"] == group for found in api(f"/service/xusers/groups?name={group}")["vXGroups"]):
+            api("/service/xusers/secure/groups", method="POST", payload={"name": group, "description": "Demo group"})
 
     services = api(f"{public}/service?{urlencode({'serviceName': service})}")
     if not any(entry["name"] == service for entry in services):
@@ -91,7 +105,10 @@ def main():
             for key, value in resources.items()
         }
         items_key = "denyPolicyItems" if deny else "policyItems"
-        item = {"users": ["analyst"], "accesses": [{"type": access, "isAllowed": True}]}
+        grants = [{"type": access, "isAllowed": True}]
+        wanted = [{"users": ["analyst"], "accesses": grants}]
+        if name in FOR_GROUPS:
+            wanted.append({"groups": GROUPS, "accesses": grants})
         deployed = next(
             (
                 policy for policy in existing
@@ -110,16 +127,16 @@ def main():
         )
         if deployed:
             items = deployed.get(items_key) or []
-            if not any(
-                "analyst" in (entry.get("users") or [])
-                and any(
-                    grant["type"] == access and grant.get("isAllowed")
-                    for grant in entry.get("accesses", [])
-                )
+            granted = {
+                principal
                 for entry in items
-            ):
-                items.append(item)
-                deployed[items_key] = items
+                if any(grant["type"] == access and grant.get("isAllowed") for grant in entry.get("accesses", []))
+                for principal in (entry.get("users") or []) + (entry.get("groups") or [])
+            }
+            missing = [item for item in wanted
+                       if not set(item.get("users", []) + item.get("groups", [])) <= granted]
+            if missing:
+                deployed[items_key] = items + missing
                 api(f"{public}/policy/{deployed['id']}", method="PUT", payload=deployed)
                 print(f"Updated {deployed['name']}")
             continue
@@ -135,7 +152,7 @@ def main():
                     key: {"values": values, "isExcludes": False, "isRecursive": False}
                     for key, values in resources.items()
                 },
-                items_key: [item],
+                items_key: wanted,
             },
         )
         print(f"Created {name}")

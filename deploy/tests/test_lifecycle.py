@@ -19,6 +19,11 @@ set -eu
 if [[ $1 = auth ]]; then echo token; exit; fi
 if [[ $1 = secrets ]]; then
   if [[ $* = *--secret=DEMO_OZONE_SECRETS* ]]; then echo {STORAGE_KEY}; exit; fi
+  # sync-secret.py: the demo logins the deploy keeps in Secret Manager.
+  if [[ $* = *DEMO_ACCESS_PASSWORDS* || $* = *DEMO_NIFI_SECRETS* ]]; then
+    if [[ $3 = add ]]; then cat >/dev/null; else echo '{{}}'; fi
+    exit
+  fi
   [[ $* = *--secret=DEMO_REQUEST_GITHUB_TOKEN* ]]
   if grep -q ERROR "$REQUEST_KEY_FILE"; then cat "$REQUEST_KEY_FILE" >&2; exit 1; fi
   cat "$REQUEST_KEY_FILE"

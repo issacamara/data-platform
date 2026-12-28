@@ -1,0 +1,2 @@
+grp_marketing_consumers:marketing-owner,marketing-citizen
+grp_network_consumers:network-owner,network-citizen

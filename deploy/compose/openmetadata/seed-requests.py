@@ -35,7 +35,7 @@ FIELDS = [
     ("qualityMetrics", "Quality metrics", "table-cp", table("Table", "What is checked", "Dimension", "Target"),
      "At least one check per table. Example: churn_monthly, one row per region and month, Uniqueness, 0 duplicates."),
     ("accessGroup", "Access group", "string", None,
-     "Data Governance Office, for a new product: the exact directory group that may read it. Example: grp_retention."),
+     "Data Governance Office, for a new product: the exact directory group that may read it. Example: grp_marketing_consumers."),
     ("targetProduct", "Target product", "entityReference", ["dataProduct"],
      "Data Governance Office, to add to an existing product instead: that product. Example: churn."),
     ("readyForReview", "Ready for review", "enum", choice("No", "Yes"),
