@@ -1,0 +1,41 @@
+name: Demo products
+
+# Deploy the demo products again, or deliver a bad file to one of them. The platform deploy does this once by itself.
+on:
+  workflow_dispatch:
+    inputs:
+      product:
+        type: choice
+        options: [all, marketing-charged_base, marketing-top_ups, marketing-campaigns, network-cell_traffic, network-customer_traffic]
+        default: all
+      data:
+        description: "bad: rows with an empty key, which gate 1 stops. Run good afterwards."
+        type: choice
+        options: [good, bad]
+        default: good
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: data-platform-demo
+  cancel-in-progress: false
+
+jobs:
+  products:
+    runs-on: ubuntu-latest
+    environment: demo
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/demo-products
+        with:
+          products: ${{ inputs.product != 'all' && inputs.product || '' }}
+          data: ${{ inputs.data }}
+          kit_deploy_key: ${{ secrets.KIT_DEPLOY_KEY }}
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: dp-github-product@${{ vars.GCP_PROJECT }}.iam.gserviceaccount.com
+          project: ${{ vars.GCP_PROJECT }}
+          region: ${{ vars.GCP_REGION }}
+          zone: ${{ vars.GCP_ZONE }}

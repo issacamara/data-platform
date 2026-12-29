@@ -28,7 +28,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: demo
-    timeout-minutes: 225
+    timeout-minutes: 350
     permissions:
       contents: read
       id-token: write
@@ -111,3 +111,14 @@ jobs:
           BOOTSTRAP_CREDENTIALS: ${{ steps.bootstrap.outputs.credentials_file_path }}
           DESTROY_CREDENTIALS: ${{ steps.destroy.outputs.credentials_file_path }}
         run: bash deploy/lifecycle.sh "$ACTION"
+      # Last, so that a product that fails never stops the platform from being installed.
+      - name: Demo data products
+        if: inputs.action == 'deploy' && !inputs.openmetadata_only
+        uses: ./.github/actions/demo-products
+        with:
+          kit_deploy_key: ${{ secrets.KIT_DEPLOY_KEY }}
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: dp-github-product@${{ vars.GCP_PROJECT }}.iam.gserviceaccount.com
+          project: ${{ vars.GCP_PROJECT }}
+          region: ${{ vars.GCP_REGION }}
+          zone: ${{ vars.GCP_ZONE }}
