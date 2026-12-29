@@ -1,0 +1,173 @@
+{
+  "formatVersion": 1,
+  "requestId": "demo-network-cell-traffic",
+  "decision": "new",
+  "name": "cell_traffic",
+  "domain": "network",
+  "owners": [
+    "network-owner"
+  ],
+  "decisionSupported": "Where to add capacity.",
+  "consumers": "Network planners, daily.",
+  "refreshFrequency": "daily",
+  "goldTables": [
+    {
+      "name": "cell_register",
+      "oneRowPer": "cell",
+      "columns": [
+        {
+          "name": "cell_id",
+          "meaning": "Cell identifier",
+          "classification": "internal"
+        },
+        {
+          "name": "site_name",
+          "meaning": "Name of the site",
+          "classification": "internal"
+        },
+        {
+          "name": "region",
+          "meaning": "Region of the site",
+          "classification": "public"
+        },
+        {
+          "name": "technology",
+          "meaning": "Radio technology",
+          "classification": "public"
+        },
+        {
+          "name": "latitude",
+          "meaning": "Latitude of the site",
+          "classification": "restricted"
+        },
+        {
+          "name": "longitude",
+          "meaning": "Longitude of the site",
+          "classification": "restricted"
+        },
+        {
+          "name": "capacity_mbps",
+          "meaning": "Capacity in megabits per second",
+          "classification": "internal"
+        }
+      ]
+    },
+    {
+      "name": "cell_traffic_hourly",
+      "oneRowPer": "cell and hour",
+      "columns": [
+        {
+          "name": "measured_at",
+          "meaning": "Hour measured",
+          "classification": "internal"
+        },
+        {
+          "name": "cell_id",
+          "meaning": "Cell identifier",
+          "classification": "internal"
+        },
+        {
+          "name": "region",
+          "meaning": "Region of the cell",
+          "classification": "public"
+        },
+        {
+          "name": "data_gb",
+          "meaning": "Data carried, gigabytes",
+          "classification": "internal"
+        },
+        {
+          "name": "voice_minutes",
+          "meaning": "Voice minutes carried",
+          "classification": "internal"
+        },
+        {
+          "name": "active_users",
+          "meaning": "Users connected",
+          "classification": "internal"
+        },
+        {
+          "name": "load_pct",
+          "meaning": "Share of the capacity in use, percent",
+          "classification": "internal"
+        }
+      ]
+    },
+    {
+      "name": "congested_cells",
+      "oneRowPer": "congested cell and day",
+      "columns": [
+        {
+          "name": "day",
+          "meaning": "Day measured",
+          "classification": "internal"
+        },
+        {
+          "name": "cell_id",
+          "meaning": "Cell identifier",
+          "classification": "internal"
+        },
+        {
+          "name": "region",
+          "meaning": "Region of the cell",
+          "classification": "public"
+        },
+        {
+          "name": "peak_load_pct",
+          "meaning": "Highest load of the day",
+          "classification": "internal"
+        },
+        {
+          "name": "hours_above_80",
+          "meaning": "Hours of the day with a load above 80 percent",
+          "classification": "internal"
+        }
+      ]
+    }
+  ],
+  "qualityMetrics": [
+    {
+      "number": 1,
+      "table": "cell_traffic_hourly",
+      "check": "Load between 0 and 100",
+      "dimension": "Accuracy",
+      "target": "No value outside"
+    },
+    {
+      "number": 2,
+      "table": "cell_register",
+      "check": "Technology is 4G or 5G",
+      "dimension": "Validity",
+      "target": "Other rows are set aside"
+    },
+    {
+      "number": 3,
+      "table": "cell_traffic_hourly",
+      "check": "Every reading belongs to a registered cell",
+      "dimension": "Consistency",
+      "target": "0 unknown"
+    },
+    {
+      "number": 4,
+      "table": "cell_traffic_hourly",
+      "check": "One row per cell and hour",
+      "dimension": "Uniqueness",
+      "target": "0 duplicates"
+    },
+    {
+      "number": 5,
+      "table": "cell_traffic_hourly",
+      "check": "Every cell has 24 readings a day",
+      "dimension": "Completeness",
+      "target": "Warning otherwise"
+    },
+    {
+      "number": 6,
+      "table": "cell_traffic_hourly",
+      "check": "Latest reading is at most one day old",
+      "dimension": "Timeliness",
+      "target": "At most 1 day old"
+    }
+  ],
+  "accessGroup": "grp_network_consumers"
+}

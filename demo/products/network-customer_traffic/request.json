@@ -1,0 +1,147 @@
+{
+  "formatVersion": 1,
+  "requestId": "demo-network-customer-traffic",
+  "decision": "new",
+  "name": "customer_traffic",
+  "domain": "network",
+  "owners": [
+    "network-owner"
+  ],
+  "decisionSupported": "Which customers and regions drive demand.",
+  "consumers": "Network and care teams, daily.",
+  "refreshFrequency": "daily",
+  "goldTables": [
+    {
+      "name": "customer_usage_daily",
+      "oneRowPer": "customer, day and service",
+      "columns": [
+        {
+          "name": "day",
+          "meaning": "Day of use",
+          "classification": "internal"
+        },
+        {
+          "name": "customer_id",
+          "meaning": "Customer identifier",
+          "classification": "internal"
+        },
+        {
+          "name": "msisdn",
+          "meaning": "Phone number",
+          "classification": "pii"
+        },
+        {
+          "name": "imsi",
+          "meaning": "SIM identity",
+          "classification": "pii"
+        },
+        {
+          "name": "service_type",
+          "meaning": "Voice, SMS or data",
+          "classification": "public"
+        },
+        {
+          "name": "last_cell_id",
+          "meaning": "Cell of the latest record of the day",
+          "classification": "restricted"
+        },
+        {
+          "name": "events",
+          "meaning": "Records of the day",
+          "classification": "internal"
+        },
+        {
+          "name": "duration_sec",
+          "meaning": "Seconds used",
+          "classification": "internal"
+        },
+        {
+          "name": "data_mb",
+          "meaning": "Megabytes used",
+          "classification": "internal"
+        }
+      ]
+    },
+    {
+      "name": "usage_by_region",
+      "oneRowPer": "region, day and service",
+      "columns": [
+        {
+          "name": "day",
+          "meaning": "Day of use",
+          "classification": "internal"
+        },
+        {
+          "name": "region",
+          "meaning": "Region of use",
+          "classification": "public"
+        },
+        {
+          "name": "service_type",
+          "meaning": "Voice, SMS or data",
+          "classification": "public"
+        },
+        {
+          "name": "customers",
+          "meaning": "Customers who used the service",
+          "classification": "internal"
+        },
+        {
+          "name": "duration_sec",
+          "meaning": "Seconds used",
+          "classification": "internal"
+        },
+        {
+          "name": "data_mb",
+          "meaning": "Megabytes used",
+          "classification": "internal"
+        }
+      ]
+    }
+  ],
+  "qualityMetrics": [
+    {
+      "number": 1,
+      "table": "customer_usage_daily",
+      "check": "Customer id and IMSI present",
+      "dimension": "Completeness",
+      "target": "Other rows are set aside"
+    },
+    {
+      "number": 2,
+      "table": "customer_usage_daily",
+      "check": "Service is VOICE, SMS or DATA",
+      "dimension": "Validity",
+      "target": "Other rows are set aside"
+    },
+    {
+      "number": 3,
+      "table": "customer_usage_daily",
+      "check": "Duration and volume within daily limits",
+      "dimension": "Accuracy",
+      "target": "Other rows are set aside"
+    },
+    {
+      "number": 4,
+      "table": "customer_usage_daily",
+      "check": "No duplicate record",
+      "dimension": "Uniqueness",
+      "target": "0 duplicates"
+    },
+    {
+      "number": 5,
+      "table": "usage_by_region",
+      "check": "Regional totals equal customer totals",
+      "dimension": "Consistency",
+      "target": "0 differences"
+    },
+    {
+      "number": 6,
+      "table": "usage_by_region",
+      "check": "Latest day is today or yesterday",
+      "dimension": "Timeliness",
+      "target": "At most 1 day old"
+    }
+  ],
+  "accessGroup": "grp_network_consumers"
+}

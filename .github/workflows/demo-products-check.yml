@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        product: [marketing-charged_base]
+        product: [marketing-charged_base, marketing-top_ups, network-cell_traffic, network-customer_traffic, marketing-campaigns]
     env: {DP_OFFLINE: "1", DP_ENV: demo}
     steps:
       - uses: actions/checkout@v4

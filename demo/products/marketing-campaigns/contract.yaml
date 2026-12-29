@@ -1,0 +1,167 @@
+# Laid over the contract the kit writes from request.json: the tables and their rules, and the maximum latency in hours.
+latency: 168
+schema:
+  - name: campaigns_raw
+    physicalName: marketing_bronze.campaigns_raw
+    physicalType: table
+    description: "Demo: made-up campaigns, as the campaign tool would send them."
+    customProperties: [{property: demo, value: true}]
+    quality:
+      - {type: library, rule: rowCount, mustBeGreaterThan: 0, dimension: completeness}
+    properties:
+      - name: campaign_id
+        logicalType: string
+        physicalType: "varchar"
+        classification: internal
+        quality:
+          - {type: library, rule: nullValues, mustBe: 0, dimension: completeness}
+      - {name: campaign_name, logicalType: string, physicalType: "varchar", classification: public}
+      - {name: channel, logicalType: string, physicalType: "varchar", classification: public}
+      - {name: start_date, logicalType: string, physicalType: "varchar", classification: internal}
+      - {name: end_date, logicalType: string, physicalType: "varchar", classification: internal}
+      - {name: budget_code, logicalType: string, physicalType: "varchar", classification: confidential}
+      - {name: budget_amount, logicalType: string, physicalType: "varchar", classification: internal}
+      - {name: _source_file, logicalType: string, physicalType: varchar, classification: internal, partitioned: true, partitionKeyPosition: 1}
+      - {name: _batch_id, logicalType: string, physicalType: varchar, classification: internal}
+      - {name: _ingest_ts, logicalType: timestamp, physicalType: timestamp(6) with time zone, classification: internal}
+
+  - name: campaign_contacts_raw
+    physicalName: marketing_bronze.campaign_contacts_raw
+    physicalType: table
+    description: "Demo: made-up campaign targets."
+    customProperties: [{property: demo, value: true}]
+    quality:
+      - {type: library, rule: rowCount, mustBeGreaterThan: 0, dimension: completeness}
+    properties:
+      - name: campaign_id
+        logicalType: string
+        physicalType: "varchar"
+        classification: internal
+        quality:
+          - {type: library, rule: nullValues, mustBe: 0, dimension: completeness}
+      - {name: customer_id, logicalType: string, physicalType: "varchar", classification: internal}
+      - {name: msisdn, logicalType: string, physicalType: "varchar", classification: pii}
+      - {name: contacted, logicalType: string, physicalType: "varchar", classification: internal}
+      - {name: converted, logicalType: string, physicalType: "varchar", classification: internal}
+      - {name: _source_file, logicalType: string, physicalType: varchar, classification: internal, partitioned: true, partitionKeyPosition: 1}
+      - {name: _batch_id, logicalType: string, physicalType: varchar, classification: internal}
+      - {name: _ingest_ts, logicalType: timestamp, physicalType: timestamp(6) with time zone, classification: internal}
+
+  - name: campaigns
+    physicalName: marketing_silver.campaigns
+    physicalType: table
+    description: "One row per campaign. Rows that fail a row rule go to campaigns_rejects."
+    properties:
+      - name: campaign_id
+        logicalType: string
+        physicalType: "varchar"
+        required: true
+        primaryKey: true
+        classification: internal
+        quality:
+          - {type: library, rule: duplicateValues, mustBe: 0, dimension: uniqueness}
+      - {name: campaign_name, logicalType: string, physicalType: "varchar", classification: public}
+      - name: channel
+        logicalType: string
+        physicalType: "varchar"
+        required: true
+        classification: public
+        quality:
+          - {type: library, rule: validValues, validValues: [SMS, EMAIL, APP], mustBe: 0, dimension: validity, description: "#4 Channel is SMS, EMAIL or APP; other rows are set aside"}
+      - {name: start_date, logicalType: date, physicalType: "date", classification: internal}
+      - name: end_date
+        logicalType: date
+        physicalType: "date"
+        required: true
+        classification: internal
+        quality:
+          - {name: campaigns.ends_after_start, type: sql, dimension: validity, description: "#5 End date is not before start date", query: "SELECT count(*) FROM ${table} WHERE end_date < start_date", rowPredicate: "end_date >= start_date", mustBe: 0}
+      - {name: budget_code, logicalType: string, physicalType: "varchar", classification: confidential}
+      - {name: budget_amount, logicalType: number, physicalType: "decimal(12,2)", classification: internal}
+
+  - name: campaign_contacts
+    physicalName: marketing_silver.campaign_contacts
+    physicalType: table
+    description: "One row per target as received."
+    quality:
+      - name: campaign_contacts.known_campaign
+        type: sql
+        description: "#2 Every target belongs to a known campaign"
+        dimension: consistency
+        query: "SELECT count(*) FROM ${table} t LEFT JOIN ${silver.campaigns} c ON t.campaign_id = c.campaign_id WHERE c.campaign_id IS NULL"
+        mustBe: 0
+    properties:
+      - {name: campaign_id, logicalType: string, physicalType: "varchar", required: true, primaryKey: true, classification: internal}
+      - {name: customer_id, logicalType: string, physicalType: "varchar", required: true, primaryKey: true, classification: internal}
+      - {name: msisdn, logicalType: string, physicalType: "varchar", classification: pii}
+      - {name: contacted, logicalType: boolean, physicalType: "boolean", classification: internal}
+      - {name: converted, logicalType: boolean, physicalType: "boolean", classification: internal}
+
+  - name: campaign_list
+    physicalName: marketing_gold.campaign_list
+    physicalType: table
+    description: "One row per campaign."
+    quality:
+      - name: campaign_list.budget_code
+        type: sql
+        description: "#6 No campaign without a budget code"
+        dimension: completeness
+        query: "SELECT count(*) FROM ${table} WHERE budget_code IS NULL OR budget_code = ''"
+        severity: warning
+        mustBe: 0
+    properties:
+      - name: campaign_id
+        logicalType: string
+        physicalType: "varchar"
+        primaryKey: true
+        classification: internal
+        quality:
+          - {type: library, rule: duplicateValues, mustBe: 0, dimension: uniqueness}
+      - {name: campaign_name, logicalType: string, physicalType: "varchar", classification: public}
+      - {name: channel, logicalType: string, physicalType: "varchar", classification: public}
+      - {name: start_date, logicalType: date, physicalType: "date", classification: internal}
+      - {name: end_date, logicalType: date, physicalType: "date", classification: internal}
+      - {name: budget_code, logicalType: string, physicalType: "varchar", classification: confidential}
+      - {name: budget_amount, logicalType: number, physicalType: "decimal(12,2)", classification: internal}
+
+  - name: campaign_targets
+    physicalName: marketing_gold.campaign_targets
+    physicalType: table
+    description: "One row per campaign and customer."
+    quality:
+      - name: campaign_targets.one_row_per_key
+        type: sql
+        description: "#3 One row per campaign and customer"
+        dimension: uniqueness
+        query: "SELECT count(*) FROM (SELECT 1 FROM ${table} GROUP BY campaign_id, customer_id HAVING count(*) > 1)"
+        mustBe: 0
+    properties:
+      - {name: campaign_id, logicalType: string, physicalType: "varchar", primaryKey: true, classification: internal}
+      - {name: customer_id, logicalType: string, physicalType: "varchar", primaryKey: true, classification: internal}
+      - {name: msisdn, logicalType: string, physicalType: "varchar", classification: pii}
+      - {name: contacted, logicalType: boolean, physicalType: "boolean", classification: internal}
+      - {name: converted, logicalType: boolean, physicalType: "boolean", classification: internal}
+
+  - name: campaign_results
+    physicalName: marketing_gold.campaign_results
+    physicalType: table
+    description: "Reach and conversions of each campaign."
+    quality:
+      - name: campaign_results.conversions
+        type: sql
+        description: "#1 Conversions never exceed contacts"
+        dimension: accuracy
+        query: "SELECT count(*) FROM ${table} WHERE converted > contacted"
+        mustBe: 0
+    properties:
+      - name: campaign_id
+        logicalType: string
+        physicalType: "varchar"
+        primaryKey: true
+        classification: internal
+        quality:
+          - {type: library, rule: duplicateValues, mustBe: 0, dimension: uniqueness}
+      - {name: contacted, logicalType: integer, physicalType: "bigint", classification: internal}
+      - {name: converted, logicalType: integer, physicalType: "bigint", classification: internal}
+      - {name: conversion_rate, logicalType: number, physicalType: "decimal(5,4)", classification: internal}
+      - {name: cost_per_conversion, logicalType: number, physicalType: "decimal(12,2)", classification: internal}

@@ -1,0 +1,129 @@
+# Laid over the contract the kit writes from request.json: the tables and their rules, and the maximum latency in hours.
+latency: 24
+schema:
+  - name: usage_events_raw
+    physicalName: network_bronze.usage_events_raw
+    physicalType: table
+    description: "Demo: made-up call and data records."
+    customProperties: [{property: demo, value: true}]
+    quality:
+      - {type: library, rule: rowCount, mustBeGreaterThan: 0, dimension: completeness}
+    properties:
+      - name: event_id
+        logicalType: string
+        physicalType: "varchar"
+        classification: internal
+        quality:
+          - {type: library, rule: nullValues, mustBe: 0, dimension: completeness}
+      - {name: customer_id, logicalType: string, physicalType: "varchar", classification: internal}
+      - {name: msisdn, logicalType: string, physicalType: "varchar", classification: pii}
+      - {name: imsi, logicalType: string, physicalType: "varchar", classification: pii}
+      - {name: region, logicalType: string, physicalType: "varchar", classification: public}
+      - {name: service_type, logicalType: string, physicalType: "varchar", classification: public}
+      - {name: cell_id, logicalType: string, physicalType: "varchar", classification: restricted}
+      - {name: event_at, logicalType: string, physicalType: "varchar", classification: internal}
+      - {name: duration_sec, logicalType: string, physicalType: "varchar", classification: internal}
+      - {name: data_mb, logicalType: string, physicalType: "varchar", classification: internal}
+      - {name: _source_file, logicalType: string, physicalType: varchar, classification: internal, partitioned: true, partitionKeyPosition: 1}
+      - {name: _batch_id, logicalType: string, physicalType: varchar, classification: internal}
+      - {name: _ingest_ts, logicalType: timestamp, physicalType: timestamp(6) with time zone, classification: internal}
+
+  - name: usage_events
+    physicalName: network_silver.usage_events
+    physicalType: table
+    description: "One row per record as received. Rows that fail a row rule go to usage_events_rejects."
+    properties:
+      - name: event_id
+        logicalType: string
+        physicalType: "varchar"
+        required: true
+        primaryKey: true
+        classification: internal
+        quality:
+          - {type: library, rule: duplicateValues, mustBe: 0, dimension: uniqueness, description: "#4 No duplicate record"}
+      - name: customer_id
+        logicalType: string
+        physicalType: "varchar"
+        required: true
+        classification: internal
+        quality:
+          - {type: library, rule: nullValues, mustBe: 0, dimension: completeness, description: "#1 Customer id and IMSI present; other rows are set aside"}
+      - {name: msisdn, logicalType: string, physicalType: "varchar", classification: pii}
+      - name: imsi
+        logicalType: string
+        physicalType: "varchar"
+        required: true
+        classification: pii
+        quality:
+          - {type: library, rule: nullValues, mustBe: 0, dimension: completeness, description: "#1 Customer id and IMSI present; other rows are set aside"}
+      - {name: region, logicalType: string, physicalType: "varchar", classification: public}
+      - name: service_type
+        logicalType: string
+        physicalType: "varchar"
+        required: true
+        classification: public
+        quality:
+          - {type: library, rule: validValues, validValues: [VOICE, SMS, DATA], mustBe: 0, dimension: validity, description: "#2 Service is VOICE, SMS or DATA; other rows are set aside"}
+      - {name: cell_id, logicalType: string, physicalType: "varchar", classification: restricted}
+      - {name: event_at, logicalType: timestamp, physicalType: "timestamp(6) with time zone", classification: internal}
+      - name: duration_sec
+        logicalType: integer
+        physicalType: "bigint"
+        required: true
+        classification: internal
+        quality:
+          - {name: usage_events.duration_limit, type: sql, dimension: accuracy, description: "#3 Duration and volume within daily limits", query: "SELECT count(*) FROM ${table} WHERE NOT (duration_sec BETWEEN 0 AND 86400)", rowPredicate: "duration_sec BETWEEN 0 AND 86400", mustBe: 0}
+      - name: data_mb
+        logicalType: number
+        physicalType: "decimal(12,2)"
+        required: true
+        classification: internal
+        quality:
+          - {name: usage_events.volume_limit, type: sql, dimension: accuracy, description: "#3 Duration and volume within daily limits", query: "SELECT count(*) FROM ${table} WHERE NOT (data_mb BETWEEN 0 AND 100000)", rowPredicate: "data_mb BETWEEN 0 AND 100000", mustBe: 0}
+
+  - name: customer_usage_daily
+    physicalName: network_gold.customer_usage_daily
+    physicalType: table
+    description: "Use per customer, day and service."
+    quality:
+      - name: customer_usage_daily.one_row_per_key
+        type: sql
+        description: "#4 One row per customer, day and service"
+        dimension: uniqueness
+        query: "SELECT count(*) FROM (SELECT 1 FROM ${table} GROUP BY day, customer_id, service_type HAVING count(*) > 1)"
+        mustBe: 0
+    properties:
+      - {name: day, logicalType: date, physicalType: "date", primaryKey: true, classification: internal}
+      - {name: customer_id, logicalType: string, physicalType: "varchar", primaryKey: true, classification: internal}
+      - {name: msisdn, logicalType: string, physicalType: "varchar", classification: pii}
+      - {name: imsi, logicalType: string, physicalType: "varchar", classification: pii}
+      - {name: service_type, logicalType: string, physicalType: "varchar", primaryKey: true, classification: public}
+      - {name: last_cell_id, logicalType: string, physicalType: "varchar", classification: restricted}
+      - {name: events, logicalType: integer, physicalType: "bigint", classification: internal}
+      - {name: duration_sec, logicalType: integer, physicalType: "bigint", classification: internal}
+      - {name: data_mb, logicalType: number, physicalType: "decimal(18,2)", classification: internal}
+
+  - name: usage_by_region
+    physicalName: network_gold.usage_by_region
+    physicalType: table
+    description: "Use per region, day and service."
+    quality:
+      - name: usage_by_region.equals_customers
+        type: sql
+        description: "#5 Regional totals equal customer totals"
+        dimension: consistency
+        query: "SELECT count(*) FROM (SELECT day, service_type, sum(duration_sec) AS d, sum(data_mb) AS m FROM ${table} GROUP BY day, service_type) r FULL JOIN (SELECT day, service_type, sum(duration_sec) AS d, sum(data_mb) AS m FROM ${gold.customer_usage_daily} GROUP BY day, service_type) c ON r.day = c.day AND r.service_type = c.service_type WHERE r.d IS NULL OR c.d IS NULL OR r.d <> c.d OR r.m <> c.m"
+        mustBe: 0
+      - name: usage_by_region.recent
+        type: sql
+        description: "#6 Latest day is today or yesterday"
+        dimension: timeliness
+        query: "SELECT count(*) FROM ${table} WHERE day >= current_date - INTERVAL 1 DAY"
+        mustBeGreaterThan: 0
+    properties:
+      - {name: day, logicalType: date, physicalType: "date", primaryKey: true, classification: internal}
+      - {name: region, logicalType: string, physicalType: "varchar", primaryKey: true, classification: public}
+      - {name: service_type, logicalType: string, physicalType: "varchar", primaryKey: true, classification: public}
+      - {name: customers, logicalType: integer, physicalType: "bigint", classification: internal}
+      - {name: duration_sec, logicalType: integer, physicalType: "bigint", classification: internal}
+      - {name: data_mb, logicalType: number, physicalType: "decimal(18,2)", classification: internal}
