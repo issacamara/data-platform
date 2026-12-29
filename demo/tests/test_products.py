@@ -10,7 +10,7 @@ import yaml
 DEMO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(DEMO))
 
-from build_product import csv_text  # noqa: E402
+from build_product import csv_text, keep_requested  # noqa: E402
 from common import spoil  # noqa: E402
 
 PRODUCTS = sorted(p.parent.name for p in (DEMO / "products").glob("*/data.py"))
@@ -76,6 +76,16 @@ def test_table_names_are_unique_in_an_area():
             key = (name.split("-")[0], table["name"])
             assert key not in seen, f"{table['name']}: in {seen[key]} and {name}"
             seen[key] = name
+
+
+def test_the_requested_targets_and_column_meanings_are_kept():
+    generated = [{"name": "t", "quality": [{"type": "text"}], "properties": [{"name": "a", "description": "Meaning of a"}]}]
+    overlay = [{"name": "t", "physicalName": "d_gold.t", "properties": [{"name": "a"}], "quality": [{"type": "sql"}]},
+               {"name": "s", "physicalName": "d_silver.s", "properties": [{"name": "a"}]}]
+    gold, silver = keep_requested(overlay, generated)
+    assert gold["quality"] == [{"type": "text"}, {"type": "sql"}]
+    assert gold["properties"] == [{"name": "a", "description": "Meaning of a"}]
+    assert "quality" not in silver and silver["properties"] == [{"name": "a"}]
 
 
 def test_spoil_empties_five_keys():

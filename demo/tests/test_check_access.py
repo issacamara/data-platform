@@ -16,6 +16,7 @@ from check_access import QueryError, check, problems  # noqa: E402
     ("internal", ["a"], ["b"], False),
     ("pii", ["+9990000001"], ["9f86d081884c7d65"], True),
     ("pii", ["+9990000001"], ["+9990000001"], False),
+    ("pii", ["+9990000001"], [None], False),  # a hash was promised
     ("confidential", ["ACC-00001234"], ["xxxxxxxx1234"], True),
     ("confidential", ["ACC-00001234"], ["ACC-00001234"], False),
     ("restricted", ["48.85"], [None], True),
