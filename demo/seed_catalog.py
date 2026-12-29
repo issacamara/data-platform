@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Record a demo product's owner and approval in OpenMetadata: seed_catalog.py PRODUCT_ID (OM_URL and OM_TOKEN)
+"""Record a demo product and its owner in OpenMetadata: seed_catalog.py PRODUCT_ID (OM_URL and OM_TOKEN)
 
 The entry says it is demo data. Run it before the product is published, or the publisher creates the entry first.
+No approval is recorded: only the approval workflow may set it.
 """
 import json
 import os
@@ -10,7 +11,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-LABEL = "Demo data: this request and its approval were recorded by the platform installation, not by people. "
+LABEL = "Demo data: this request was recorded by the platform installation, not by people. "
 TIERS = {"public": "Public", "internal": "Internal", "confidential": "Confidential", "pii": "PII", "restricted": "Restricted"}
 
 
@@ -41,21 +42,18 @@ def seed(api, request: dict) -> None:
     product = api("GET", f"dataProducts/name/{name}")
     if product is None:
         owner = api("GET", f"users/name/{request['owners'][0]}")["id"]
-        product = api("POST", "dataProducts", {
+        api("POST", "dataProducts", {
             "name": name, "description": LABEL + request["decisionSupported"], "domains": [request["domain"]],
             "owners": [{"id": owner, "type": "user"}], "extension": fields(request)})
     elif not str(product.get("description", "")).startswith(LABEL):
         raise SystemExit(f"data product {name}: someone made it by hand, so the demo leaves it alone. Rename or delete it.")
-    if product.get("entityStatus") != "Approved":
-        api("PATCH", f"dataProducts/{product['id']}", [{"op": "add", "path": "/entityStatus", "value": "Approved"}])
 
 
 def openmetadata(method, path, body=None):
     """The answer as JSON, or None when there is no such thing."""
-    content = "application/json-patch+json" if method == "PATCH" else "application/json"
     request = urllib.request.Request(
         f"{os.environ['OM_URL']}/api/v1/{path}", data=None if body is None else json.dumps(body).encode(), method=method,
-        headers={"Authorization": f"Bearer {os.environ['OM_TOKEN']}", "Content-Type": content})
+        headers={"Authorization": f"Bearer {os.environ['OM_TOKEN']}", "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             return json.load(response)
