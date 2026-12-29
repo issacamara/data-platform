@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'deploy/**'
+      - 'demo/seed_catalog.py'
+      - 'demo/products/*/request.json'
       - '.github/workflows/openmetadata-checks.yml'
 permissions:
   contents: read
@@ -95,5 +97,20 @@ jobs:
           exit "$result"
       - name: Check the data request form
         run: python3 deploy/tests/request-flow.py form
+      - name: Record owner and approval of a demo product, twice
+        run: |
+          api=http://127.0.0.1:8585/api/v1
+          token=$(jq -n --arg password "$(printf %s Admin1234567 | base64)" '{email:"om-admin@open-metadata.org", password:$password}' |
+            curl -fsS -H 'Content-Type: application/json' -d @- "$api/users/login" | jq -er .accessToken)
+          bot_id=$(curl -fsS -H "Authorization: Bearer $token" "$api/users/name/dp-publisher-bot" | jq -er .id)
+          bot=$(curl -fsS -H "Authorization: Bearer $token" "$api/users/token/$bot_id" | jq -er .JWTToken)
+          for run in 1 2; do
+            OM_URL=http://127.0.0.1:8585 OM_TOKEN="$bot" python3 demo/seed_catalog.py marketing-charged_base
+          done
+          sleep 20  # leave a workflow that would act on it some time
+          found=$(curl -fsS -H "Authorization: Bearer $token" "$api/dataProducts/name/charged_base?fields=owners")
+          jq -e '.entityStatus == "Approved" and [.owners[].name] == ["marketing-owner"]' <<<"$found"
+          fqn=$(jq -rn --arg f "$(jq -r .fullyQualifiedName <<<"$found")" '$f|@uri')
+          curl -fsS -H "Authorization: Bearer $token" "$api/tasks?aboutEntity=$fqn&statusGroup=open" | jq -e '.data == []'
       - name: Check the approval workflow
         run: python3 deploy/tests/request-flow.py workflow
