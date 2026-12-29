@@ -288,6 +288,10 @@ Back up this directory alongside PostgreSQL. It holds the DB login, JWT signing 
 
 The installer migrates a dedicated PostgreSQL database, starts OpenMetadata against private OpenSearch, and runs a one-shot Trino metadata scan with the existing Ranger analyst login. It checks search for `trino.lakehouse.install.allowed`. Redeploy to refresh metadata. Start checks that the server and search are healthy before releasing Airflow. An installation from before the service was renamed keeps its old `demo-trino` service next to `trino`: an admin deletes it by hand.
 
+### Notifications
+
+The install configures no email (SMTP) server and no alerts, so nobody is told when a data product is published. To change that, sign in as `om-admin`, set up SMTP in **Settings** (or use a Slack or Microsoft Teams webhook), then add an alert on data products and choose its recipients. Owners can be chosen as recipients. Members of a product's access group are not linked to it in OpenMetadata, so they must be named in the alert.
+
 ### Data requests
 
 Every 5 minutes, `data-requests.timer` on `dp-openmetadata` runs [`request-sync.py`](deploy/compose/openmetadata/request-sync.py). For each decided data request it creates the GitHub project, if the product is new, and opens an issue. It needs a GitHub key. Without one, the deploy skips this part, says so, and changes nothing.
