@@ -30,8 +30,9 @@ FIELDS = [
      "The tables you want, at least one. Example: churn_monthly, one row per region and month."),
     ("goldColumns", "Gold columns", "table-cp",
      table("Table", "Column", "Meaning or calculation", "Classification"),
-     "At least one column per table, classified Public or Internal. Example: churn_monthly, churn_rate, "
-     "customers lost in the month / customers at its start, Internal."),
+     "At least one column per table, classified Public, Internal, Confidential, PII or Restricted. Consumers see "
+     "Confidential as its last 4 characters, PII as a hash and Restricted as empty. Example: churn_monthly, "
+     "churn_rate, customers lost in the month / customers at its start, Internal."),
     ("qualityMetrics", "Quality metrics", "table-cp", table("Table", "What is checked", "Dimension", "Target"),
      "At least one check per table. Example: churn_monthly, one row per region and month, Uniqueness, 0 duplicates."),
     ("accessGroup", "Access group", "string", None,

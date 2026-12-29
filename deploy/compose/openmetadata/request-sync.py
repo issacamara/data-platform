@@ -20,7 +20,7 @@ BOT = "request-sync"
 LABEL = "data-request"
 KIT = f"{OWNER}/data-product-kit"
 # The commit of the kit that generates projects. It must have the request_file question.
-KIT_REF = "95fd10ae7ff31ca070460937b73527b0bb00cb73"
+KIT_REF = "f62916a7b8c8f2d742c75c90931ae31b8dc22985"
 COPIER = "copier@9.19.1"
 # Copier and the kit's own tools run next to the GitHub key: no package published after this date.
 PACKAGES_BEFORE = "2026-12-13T00:00:00Z"
@@ -161,7 +161,7 @@ def to_request(product):
     if len({(row["Table"], row.get("Column")) for row in columns}) != len(columns):
         raise ValueError("goldColumns: a column is listed twice in one table")
     for row in columns:
-        classification = matching(row.get("Classification"), "Public|Internal", "goldColumns, classification")
+        classification = matching(row.get("Classification"), "Public|Internal|Confidential|PII|Restricted", "goldColumns, classification")
         tables[row["Table"]]["columns"].append({
             "name": identifier(row.get("Column"), "goldColumns, Column"),
             "meaning": text(row.get("Meaning or calculation"), "goldColumns, Meaning or calculation"),

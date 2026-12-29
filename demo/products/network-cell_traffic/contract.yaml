@@ -1,0 +1,169 @@
+# Laid over the contract the kit writes from request.json: the tables and their rules, and the maximum latency in hours.
+latency: 24
+schema:
+  - name: cells_raw
+    physicalName: network_bronze.cells_raw
+    physicalType: table
+    description: "Demo: made-up cells, as the site inventory would send them."
+    customProperties: [{property: demo, value: true}]
+    quality:
+      - {type: library, rule: rowCount, mustBeGreaterThan: 0, dimension: completeness}
+    properties:
+      - name: cell_id
+        logicalType: string
+        physicalType: "varchar"
+        classification: internal
+        quality:
+          - {type: library, rule: nullValues, mustBe: 0, dimension: completeness}
+      - {name: site_name, logicalType: string, physicalType: "varchar", classification: internal}
+      - {name: region, logicalType: string, physicalType: "varchar", classification: public}
+      - {name: technology, logicalType: string, physicalType: "varchar", classification: public}
+      - {name: latitude, logicalType: string, physicalType: "varchar", classification: restricted}
+      - {name: longitude, logicalType: string, physicalType: "varchar", classification: restricted}
+      - {name: capacity_mbps, logicalType: string, physicalType: "varchar", classification: internal}
+      - {name: _source_file, logicalType: string, physicalType: varchar, classification: internal, partitioned: true, partitionKeyPosition: 1}
+      - {name: _batch_id, logicalType: string, physicalType: varchar, classification: internal}
+      - {name: _ingest_ts, logicalType: timestamp, physicalType: timestamp(6) with time zone, classification: internal}
+
+  - name: cell_counters_raw
+    physicalName: network_bronze.cell_counters_raw
+    physicalType: table
+    description: "Demo: made-up hourly counters, as the network would send them."
+    customProperties: [{property: demo, value: true}]
+    quality:
+      - {type: library, rule: rowCount, mustBeGreaterThan: 0, dimension: completeness}
+    properties:
+      - {name: measured_at, logicalType: string, physicalType: "varchar", classification: internal}
+      - name: cell_id
+        logicalType: string
+        physicalType: "varchar"
+        classification: internal
+        quality:
+          - {type: library, rule: nullValues, mustBe: 0, dimension: completeness}
+      - {name: data_gb, logicalType: string, physicalType: "varchar", classification: internal}
+      - {name: voice_minutes, logicalType: string, physicalType: "varchar", classification: internal}
+      - {name: active_users, logicalType: string, physicalType: "varchar", classification: internal}
+      - {name: load_pct, logicalType: string, physicalType: "varchar", classification: internal}
+      - {name: _source_file, logicalType: string, physicalType: varchar, classification: internal, partitioned: true, partitionKeyPosition: 1}
+      - {name: _batch_id, logicalType: string, physicalType: varchar, classification: internal}
+      - {name: _ingest_ts, logicalType: timestamp, physicalType: timestamp(6) with time zone, classification: internal}
+
+  - name: cells
+    physicalName: network_silver.cells
+    physicalType: table
+    description: "One row per cell. Cells of another technology go to cells_rejects."
+    properties:
+      - name: cell_id
+        logicalType: string
+        physicalType: "varchar"
+        required: true
+        primaryKey: true
+        classification: internal
+        quality:
+          - {type: library, rule: duplicateValues, mustBe: 0, dimension: uniqueness}
+      - {name: site_name, logicalType: string, physicalType: "varchar", classification: internal}
+      - {name: region, logicalType: string, physicalType: "varchar", classification: public}
+      - name: technology
+        logicalType: string
+        physicalType: "varchar"
+        required: true
+        classification: public
+        quality:
+          - {type: library, rule: validValues, validValues: [4G, 5G], mustBe: 0, dimension: validity, description: "#2 Technology is 4G or 5G; other rows are set aside"}
+      - {name: latitude, logicalType: number, physicalType: "decimal(9,6)", classification: restricted}
+      - {name: longitude, logicalType: number, physicalType: "decimal(9,6)", classification: restricted}
+      - {name: capacity_mbps, logicalType: integer, physicalType: "bigint", classification: internal}
+
+  - name: cell_counters
+    physicalName: network_silver.cell_counters
+    physicalType: table
+    description: "One row per cell and hour as received."
+    quality:
+      - name: cell_counters.registered_cell
+        type: sql
+        description: "#3 Every reading belongs to a registered cell"
+        dimension: consistency
+        query: "SELECT count(*) FROM ${table} m LEFT JOIN ${silver.cells} c ON m.cell_id = c.cell_id WHERE c.cell_id IS NULL"
+        mustBe: 0
+    properties:
+      - {name: measured_at, logicalType: timestamp, physicalType: "timestamp(6) with time zone", required: true, primaryKey: true, classification: internal}
+      - {name: cell_id, logicalType: string, physicalType: "varchar", required: true, primaryKey: true, classification: internal}
+      - {name: data_gb, logicalType: number, physicalType: "decimal(12,2)", classification: internal}
+      - {name: voice_minutes, logicalType: number, physicalType: "decimal(12,2)", classification: internal}
+      - {name: active_users, logicalType: integer, physicalType: "bigint", classification: internal}
+      - name: load_pct
+        logicalType: number
+        physicalType: "decimal(5,2)"
+        classification: internal
+        quality:
+          - {type: library, rule: valueRange, min: 0, max: 100, mustBe: 0, dimension: accuracy, description: "#1 Load between 0 and 100"}
+
+  - name: cell_register
+    physicalName: network_gold.cell_register
+    physicalType: table
+    description: "One row per cell."
+    properties:
+      - name: cell_id
+        logicalType: string
+        physicalType: "varchar"
+        primaryKey: true
+        classification: internal
+        quality:
+          - {type: library, rule: duplicateValues, mustBe: 0, dimension: uniqueness}
+      - {name: site_name, logicalType: string, physicalType: "varchar", classification: internal}
+      - {name: region, logicalType: string, physicalType: "varchar", classification: public}
+      - {name: technology, logicalType: string, physicalType: "varchar", classification: public}
+      - {name: latitude, logicalType: number, physicalType: "decimal(9,6)", classification: restricted}
+      - {name: longitude, logicalType: number, physicalType: "decimal(9,6)", classification: restricted}
+      - {name: capacity_mbps, logicalType: integer, physicalType: "bigint", classification: internal}
+
+  - name: cell_traffic_hourly
+    physicalName: network_gold.cell_traffic_hourly
+    physicalType: table
+    description: "Traffic and load per cell and hour."
+    quality:
+      - name: cell_traffic_hourly.one_row_per_key
+        type: sql
+        description: "#4 One row per cell and hour"
+        dimension: uniqueness
+        query: "SELECT count(*) FROM (SELECT 1 FROM ${table} GROUP BY measured_at, cell_id HAVING count(*) > 1)"
+        mustBe: 0
+      - name: cell_traffic_hourly.complete_days
+        type: sql
+        description: "#5 Every cell has 24 readings a day"
+        dimension: completeness
+        query: "SELECT count(*) FROM (SELECT cell_id FROM ${table} GROUP BY cell_id, CAST(measured_at AS DATE) HAVING count(*) <> 24) t"
+        severity: warning
+        mustBe: 0
+      - name: cell_traffic_hourly.recent
+        type: sql
+        description: "#6 Latest reading is at most one day old"
+        dimension: timeliness
+        query: "SELECT count(*) FROM ${table} WHERE CAST(measured_at AS DATE) >= current_date - INTERVAL 1 DAY"
+        mustBeGreaterThan: 0
+    properties:
+      - {name: measured_at, logicalType: timestamp, physicalType: "timestamp(6) with time zone", primaryKey: true, classification: internal}
+      - {name: cell_id, logicalType: string, physicalType: "varchar", primaryKey: true, classification: internal}
+      - {name: region, logicalType: string, physicalType: "varchar", classification: public}
+      - {name: data_gb, logicalType: number, physicalType: "decimal(12,2)", classification: internal}
+      - {name: voice_minutes, logicalType: number, physicalType: "decimal(12,2)", classification: internal}
+      - {name: active_users, logicalType: integer, physicalType: "bigint", classification: internal}
+      - {name: load_pct, logicalType: number, physicalType: "decimal(5,2)", classification: internal}
+
+  - name: congested_cells
+    physicalName: network_gold.congested_cells
+    physicalType: table
+    description: "Cells with at least one hour above 80 percent load, per day."
+    quality:
+      - name: congested_cells.one_row_per_key
+        type: sql
+        description: "#4 One row per cell and day"
+        dimension: uniqueness
+        query: "SELECT count(*) FROM (SELECT 1 FROM ${table} GROUP BY day, cell_id HAVING count(*) > 1)"
+        mustBe: 0
+    properties:
+      - {name: day, logicalType: date, physicalType: "date", primaryKey: true, classification: internal}
+      - {name: cell_id, logicalType: string, physicalType: "varchar", primaryKey: true, classification: internal}
+      - {name: region, logicalType: string, physicalType: "varchar", classification: public}
+      - {name: peak_load_pct, logicalType: number, physicalType: "decimal(5,2)", classification: internal}
+      - {name: hours_above_80, logicalType: integer, physicalType: "bigint", classification: internal}

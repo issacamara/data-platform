@@ -124,8 +124,7 @@ INCOMPLETE = {
         goldTables=two_rows("goldTables"), goldColumns=two_rows("goldColumns")),
     "an empty cell": ready_fields(goldColumns=with_row("goldColumns", **{"Meaning or calculation": ""})),
     "a blank cell": ready_fields(goldTables=with_row("goldTables", **{"One row per": " "})),
-    "classification Confidential": ready_fields(
-        goldColumns=with_row("goldColumns", Classification="Confidential")),
+    "classification Secret": ready_fields(goldColumns=with_row("goldColumns", Classification="Secret")),
     "a space after one table name": ready_fields(goldColumns=with_row("goldColumns", Table="churn_monthly ")),
     "a table named todo": ready_fields(**{
         field: with_row(field, Table="todo_monthly") for field in ("goldTables", "goldColumns", "qualityMetrics")}),
@@ -215,6 +214,10 @@ def workflow():
 
     # Two tables may have a column of the same name.
     tables = {field: two_rows(field) for field in ("goldTables", "goldColumns", "qualityMetrics")}
+    # One column for each of the five tiers: the form must let every one of them into review.
+    first = tables["goldColumns"]["rows"][0]
+    tables["goldColumns"]["rows"] += [{**first, "Column": f"tier_{n}", "Classification": tier}
+                                      for n, tier in enumerate(["Public", "Confidential", "PII", "Restricted"])]
     product, task = submit(ready_fields(**tables), **LONGEST)
     assert len(product["name"]) == 40, product["name"]
     path = f"dataProducts/{product['id']}"

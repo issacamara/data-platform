@@ -39,7 +39,7 @@
     {
       "type": "automatedTask", "subType": "checkEntityAttributesTask", "name": "CheckContent",
       "displayName": "Are the tables consistent?",
-      "description": "Every cell is filled, columns are Public or Internal, and the three lists name the same tables. No product, table or column name contains todo, and area and product name have at most 59 characters together (substr -60 is empty below 60). Product, area, table and column names match ^[a-z][a-z0-9_]{0,39}$, checked one position at a time (substr is empty past the end, and empty is in any text). No table is listed twice, nor a column in one table. Each reduce starts from the text or list to check and empties it at the first fault.",
+      "description": "Every cell is filled, columns are Public, Internal, Confidential, PII or Restricted, and the three lists name the same tables. No product, table or column name contains todo, and area and product name have at most 59 characters together (substr -60 is empty below 60). Product, area, table and column names match ^[a-z][a-z0-9_]{0,39}$, checked one position at a time (substr is empty past the end, and empty is in any text). No table is listed twice, nor a column in one table. Each reduce starts from the text or list to check and empties it at the first fault.",
       "config": {"rules": {"and": [
         {"!": [{"in": ["todo", {"var": "name"}]}]},
         {"!": [{"substr": [{"cat": [{"var": "domains.0.name"}, {"var": "name"}]}, -60]}]},
@@ -53,7 +53,7 @@
           {"isPropertySet": [{"var": ""}, "Column"]},
           {"!": [{"in": ["todo", {"var": "Column"}]}]},
           {"isPropertySet": [{"var": ""}, "Meaning or calculation"]},
-          {"in": [{"var": "Classification"}, ["Public", "Internal"]]}
+          {"in": [{"var": "Classification"}, ["Public", "Internal", "Confidential", "PII", "Restricted"]]}
         ]}]},
         {"all": [
           {"merge": [{"var": "name"}, {"var": "domains.0.name"},

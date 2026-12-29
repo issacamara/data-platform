@@ -212,6 +212,35 @@ The [NiFi playbook](deploy/ansible/install-nifi.yml) pins NiFi 2.13.0 and deploy
 
 [`storage-service.py`](deploy/compose/nifi/storage-service.py) then gives NiFi the storage keys of `DEMO_OZONE_SECRETS` (the secret must have a version) as the controller service `platform-storage` in the root group, which flows use to write to Ozone. After a key rotation, the next install updates the service: NiFi stops the flows that use it and disables the controller services that depend on it. They stay so until someone enables the services, then starts the flows. Where the platform has an Ozone host, the playbook also requires an HTTP answer from `http://dp-ozone:9878` inside the NiFi container. That needs Ozone running and the `dp-s3` firewall rule applied by a platform `deploy`.
 
+## Demo data products
+
+A platform `deploy` also generates, runs and publishes five products with made-up data, defined in [`demo/products`](demo/products): charged base, top-ups and campaigns (marketing), cell traffic and customer traffic (network). Each gets an owner in OpenMetadata and a description that says it is demo data. None is marked approved, since only the approval workflow may do that: show an approval with the sixth product. A product made by hand with the same name is left alone, and that product's deployment fails.
+
+**Setup, once.** The kit is private, so the runs need a read-only key for it: a deploy key of `data-product-kit` without write access, whose private half is the Actions secret `KIT_DEPLOY_KEY` of this repository. Pull requests from forks do not receive it. Without the key, the products job of a platform deploy fails; the platform itself is installed.
+
+| Workflow | Use |
+|---|---|
+| Demo platform: `deploy` | Installs the platform, then the five products. |
+| Demo products | Deploys them again (`good`), or delivers a bad file to one (`bad`): gate 1 stops it and consumers keep the earlier figures. Run `good` afterwards. |
+| Verify demo access | Shows what each demo user reads, column by column, and fails on a mask or refusal that is wrong. |
+
+The made-up dates age: once the data is more than a day old, the freshness checks fail. Run **Demo products** with `all` and `good` on the morning of the demo and after every `start`.
+
+### Validating a sixth product by hand
+
+It is requested, approved, filled and deployed from the web. It needs the platform deployed and the request GitHub key (see [Data requests](#data-requests)).
+
+| Step | Where | Action | Expected |
+|---|---|---|---|
+| 1. Request | OpenMetadata, `network-owner` | Create data product `outages` in `network` with the datasets `outage_incidents` (one row per `outage_id`) and `outages_by_region` (one row per region and month), the columns of [`demo/products/network-outages/request.json`](demo/products/network-outages/request.json), *Ready for review* = Yes | An incomplete request does not reach the office |
+| 2. Approve | OpenMetadata, `data-governor` | Set *Access group* to `grp_network_consumers`, approve the task | Status *Approved*; the owner could not approve it |
+| 3. Project | GitHub, up to 5 minutes later | Open `dp-network-outages` and set up its `demo` environment as its issue says | A new repository and an issue |
+| 4. Fill | Its Actions tab, `demo`, `fill` (and `key` if asked) | Made-up data is committed and `ci` deploys it | `ci` is green |
+| 5. Success | `demo`, `success` | Every gate passes | Green |
+| 6. Failure | `demo`, `failure`, then `success` again | Gate 1 stops the run; silver and gold keep their rows | Green, "Stopped at gate 1 as expected" |
+| 7. Access | This repository, **Verify demo access** | `outages` is now included | Masked for `network-citizen`, refused to `marketing-citizen` |
+| 8. Catalog | OpenMetadata | Open the product | Owner, sensitivity tags, lineage, check results |
+
 ## Demo logins
 
 Every app uses the same demo password. The playbooks set it directly and override the matching secrets, so the secrets only need to exist.
@@ -296,7 +325,9 @@ The install configures no email (SMTP) server and no alerts, so nobody is told w
 
 Every 5 minutes, `data-requests.timer` on `dp-openmetadata` runs [`request-sync.py`](deploy/compose/openmetadata/request-sync.py). For each decided data request it creates the GitHub project, if the product is new, and opens an issue. It needs a GitHub key. Without one, the deploy skips this part, says so, and changes nothing.
 
-`KIT_REF` in the script pins the commit of the data product kit that generates projects. It must be a commit with the `request_file` question.
+Each gold column of a request is classified `Public`, `Internal`, `Confidential`, `PII` or `Restricted`. The product's consumer group sees `Confidential` values as their last 4 characters, `PII` as a hash and `Restricted` as empty.
+
+`KIT_REF` in the script pins the commit of the data product kit that generates projects. It must be a commit with the `request_file` question and the `fill` choice of the `demo` workflow.
 
 1. Create a fine-grained personal access token on the account that owns the repos, with access to **all repositories**, because it must reach the ones it creates. Repository permissions: **Administration**, **Contents**, **Workflows**, **Issues**, **Environments** and **Variables** read and write, **Metadata** read.
 2. Apply `infra/gcp/bootstrap`, which creates the empty secret `DEMO_REQUEST_GITHUB_TOKEN`. Only the bootstrap account can read it. Unlike the other secrets, [`remote.sh`](deploy/remote.sh) reads it just before installing the script, so no other step or command of the job receives it.

@@ -111,3 +111,24 @@ jobs:
           BOOTSTRAP_CREDENTIALS: ${{ steps.bootstrap.outputs.credentials_file_path }}
           DESTROY_CREDENTIALS: ${{ steps.destroy.outputs.credentials_file_path }}
         run: bash deploy/lifecycle.sh "$ACTION"
+
+  # A job of its own: the products' packages must not see the SSH key and passwords the platform job holds.
+  demo_products:
+    needs: platform
+    if: inputs.action == 'deploy' && !inputs.openmetadata_only
+    runs-on: ubuntu-24.04
+    environment: demo
+    timeout-minutes: 200
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/demo-products
+        with:
+          kit_deploy_key: ${{ secrets.KIT_DEPLOY_KEY }}
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: dp-github-product@${{ vars.GCP_PROJECT }}.iam.gserviceaccount.com
+          project: ${{ vars.GCP_PROJECT }}
+          region: ${{ vars.GCP_REGION }}
+          zone: ${{ vars.GCP_ZONE }}

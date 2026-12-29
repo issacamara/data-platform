@@ -1,0 +1,134 @@
+# Laid over the contract the kit writes from request.json: the tables and their rules, and the maximum latency in hours.
+latency: 24
+schema:
+  - name: topups_raw
+    physicalName: marketing_bronze.topups_raw
+    physicalType: table
+    description: "Demo: made-up top-ups, as the recharge system would send them."
+    customProperties: [{property: demo, value: true}]
+    quality:
+      - {type: library, rule: rowCount, mustBeGreaterThan: 0, dimension: completeness}
+    properties:
+      - name: topup_id
+        logicalType: string
+        physicalType: "varchar"
+        classification: internal
+        quality:
+          - {type: library, rule: nullValues, mustBe: 0, dimension: completeness}
+      - {name: topup_at, logicalType: string, physicalType: "varchar", classification: internal}
+      - {name: customer_id, logicalType: string, physicalType: "varchar", classification: internal}
+      - {name: msisdn, logicalType: string, physicalType: "varchar", classification: pii}
+      - {name: payment_ref, logicalType: string, physicalType: "varchar", classification: confidential}
+      - {name: channel, logicalType: string, physicalType: "varchar", classification: public}
+      - {name: region, logicalType: string, physicalType: "varchar", classification: public}
+      - {name: amount, logicalType: string, physicalType: "varchar", classification: internal}
+      - {name: currency, logicalType: string, physicalType: "varchar", classification: internal}
+      - {name: _source_file, logicalType: string, physicalType: varchar, classification: internal, partitioned: true, partitionKeyPosition: 1}
+      - {name: _batch_id, logicalType: string, physicalType: varchar, classification: internal}
+      - {name: _ingest_ts, logicalType: timestamp, physicalType: timestamp(6) with time zone, classification: internal}
+
+  - name: topups
+    physicalName: marketing_silver.topups
+    physicalType: table
+    description: "One row per top-up as received. Rows that fail a row rule go to topups_rejects."
+    properties:
+      - name: topup_id
+        logicalType: string
+        physicalType: "varchar"
+        required: true
+        primaryKey: true
+        classification: internal
+        quality:
+          - {type: library, rule: duplicateValues, mustBe: 0, dimension: uniqueness, description: "#1 No duplicate top-up id"}
+      - {name: topup_at, logicalType: timestamp, physicalType: "timestamp(6) with time zone", classification: internal}
+      - {name: customer_id, logicalType: string, physicalType: "varchar", classification: internal}
+      - {name: msisdn, logicalType: string, physicalType: "varchar", classification: pii}
+      - {name: payment_ref, logicalType: string, physicalType: "varchar", classification: confidential}
+      - name: channel
+        logicalType: string
+        physicalType: "varchar"
+        required: true
+        classification: public
+        quality:
+          - {type: library, rule: validValues, validValues: [APP, SHOP, USSD, VOUCHER], mustBe: 0, dimension: validity, description: "#3 Channel is one of the four; other rows are set aside"}
+      - {name: region, logicalType: string, physicalType: "varchar", classification: public}
+      - name: amount
+        logicalType: number
+        physicalType: "decimal(10,2)"
+        required: true
+        classification: internal
+        quality:
+          - {name: topups.amount_in_range, type: sql, dimension: accuracy, description: "#2 Amount above 0 and at most 500", query: "SELECT count(*) FROM ${table} WHERE NOT (amount > 0 AND amount <= 500)", rowPredicate: "amount > 0 AND amount <= 500", mustBe: 0}
+      - name: currency
+        logicalType: string
+        physicalType: "varchar"
+        required: true
+        classification: internal
+        quality:
+          - {type: library, rule: nullValues, mustBe: 0, dimension: completeness, description: "#4 Currency present; other rows are set aside"}
+
+  - name: topup_transactions
+    physicalName: marketing_gold.topup_transactions
+    physicalType: table
+    description: "One row per top-up."
+    properties:
+      - name: topup_id
+        logicalType: string
+        physicalType: "varchar"
+        required: true
+        primaryKey: true
+        classification: internal
+        quality:
+          - {type: library, rule: duplicateValues, mustBe: 0, dimension: uniqueness, description: "#1 No duplicate top-up id"}
+      - {name: topup_at, logicalType: timestamp, physicalType: "timestamp(6) with time zone", classification: internal}
+      - {name: customer_id, logicalType: string, physicalType: "varchar", classification: internal}
+      - {name: msisdn, logicalType: string, physicalType: "varchar", classification: pii}
+      - {name: payment_ref, logicalType: string, physicalType: "varchar", classification: confidential}
+      - {name: channel, logicalType: string, physicalType: "varchar", classification: public}
+      - {name: region, logicalType: string, physicalType: "varchar", classification: public}
+      - {name: amount, logicalType: number, physicalType: "decimal(10,2)", classification: internal}
+      - {name: currency, logicalType: string, physicalType: "varchar", classification: internal}
+
+  - name: topup_daily_by_channel
+    physicalName: marketing_gold.topup_daily_by_channel
+    physicalType: table
+    description: "Top-ups per day and channel."
+    quality:
+      - name: topup_daily_by_channel.equals_transactions
+        type: sql
+        description: "#5 Daily totals equal the sum of transactions"
+        dimension: consistency
+        query: "SELECT count(*) FROM (SELECT day, channel, total_amount FROM ${table}) d FULL JOIN (SELECT CAST(topup_at AS DATE) AS day, channel, sum(amount) AS total_amount FROM ${gold.topup_transactions} GROUP BY CAST(topup_at AS DATE), channel) t ON d.day = t.day AND d.channel = t.channel WHERE d.total_amount IS NULL OR t.total_amount IS NULL OR d.total_amount <> t.total_amount"
+        mustBe: 0
+      - name: topup_daily_by_channel.volume
+        type: sql
+        description: "#6 Daily volume is not below 50 top-ups"
+        dimension: completeness
+        query: "SELECT count(*) FROM (SELECT day FROM ${table} GROUP BY day HAVING sum(topups) < 50) t"
+        severity: warning
+        mustBe: 0
+    properties:
+      - {name: day, logicalType: date, physicalType: "date", primaryKey: true, classification: internal}
+      - {name: channel, logicalType: string, physicalType: "varchar", primaryKey: true, classification: public}
+      - {name: topups, logicalType: integer, physicalType: "bigint", classification: internal}
+      - {name: customers, logicalType: integer, physicalType: "bigint", classification: internal}
+      - {name: total_amount, logicalType: number, physicalType: "decimal(18,2)", classification: internal}
+      - {name: average_amount, logicalType: number, physicalType: "decimal(18,2)", classification: internal}
+
+  - name: customer_topup_profile
+    physicalName: marketing_gold.customer_topup_profile
+    physicalType: table
+    description: "One row per customer who topped up in the last 30 days."
+    properties:
+      - name: customer_id
+        logicalType: string
+        physicalType: "varchar"
+        primaryKey: true
+        classification: internal
+        quality:
+          - {type: library, rule: duplicateValues, mustBe: 0, dimension: uniqueness}
+      - {name: msisdn, logicalType: string, physicalType: "varchar", classification: pii}
+      - {name: topups_30d, logicalType: integer, physicalType: "bigint", classification: internal}
+      - {name: amount_30d, logicalType: number, physicalType: "decimal(18,2)", classification: internal}
+      - {name: days_since_last, logicalType: integer, physicalType: "bigint", classification: internal}
+      - {name: preferred_channel, logicalType: string, physicalType: "varchar", classification: internal}

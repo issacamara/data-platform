@@ -1,0 +1,183 @@
+{
+  "formatVersion": 1,
+  "requestId": "demo-marketing-top-ups",
+  "decision": "new",
+  "name": "top_ups",
+  "domain": "marketing",
+  "owners": [
+    "marketing-owner"
+  ],
+  "decisionSupported": "Which top-up channels and offers to push.",
+  "consumers": "Marketing analysts, daily.",
+  "refreshFrequency": "daily",
+  "goldTables": [
+    {
+      "name": "topup_transactions",
+      "oneRowPer": "top-up",
+      "columns": [
+        {
+          "name": "topup_id",
+          "meaning": "Top-up identifier",
+          "classification": "internal"
+        },
+        {
+          "name": "topup_at",
+          "meaning": "When the credit was bought",
+          "classification": "internal"
+        },
+        {
+          "name": "customer_id",
+          "meaning": "Customer identifier",
+          "classification": "internal"
+        },
+        {
+          "name": "msisdn",
+          "meaning": "Phone number",
+          "classification": "pii"
+        },
+        {
+          "name": "payment_ref",
+          "meaning": "Payment reference",
+          "classification": "confidential"
+        },
+        {
+          "name": "channel",
+          "meaning": "Where it was bought",
+          "classification": "public"
+        },
+        {
+          "name": "region",
+          "meaning": "Sales region",
+          "classification": "public"
+        },
+        {
+          "name": "amount",
+          "meaning": "Amount bought",
+          "classification": "internal"
+        },
+        {
+          "name": "currency",
+          "meaning": "Currency",
+          "classification": "internal"
+        }
+      ]
+    },
+    {
+      "name": "topup_daily_by_channel",
+      "oneRowPer": "day and channel",
+      "columns": [
+        {
+          "name": "day",
+          "meaning": "Day of the top-ups",
+          "classification": "internal"
+        },
+        {
+          "name": "channel",
+          "meaning": "Where they were bought",
+          "classification": "public"
+        },
+        {
+          "name": "topups",
+          "meaning": "Number of top-ups",
+          "classification": "internal"
+        },
+        {
+          "name": "customers",
+          "meaning": "Customers who topped up",
+          "classification": "internal"
+        },
+        {
+          "name": "total_amount",
+          "meaning": "Amount bought",
+          "classification": "internal"
+        },
+        {
+          "name": "average_amount",
+          "meaning": "Average amount of a top-up",
+          "classification": "internal"
+        }
+      ]
+    },
+    {
+      "name": "customer_topup_profile",
+      "oneRowPer": "customer",
+      "columns": [
+        {
+          "name": "customer_id",
+          "meaning": "Customer identifier",
+          "classification": "internal"
+        },
+        {
+          "name": "msisdn",
+          "meaning": "Phone number",
+          "classification": "pii"
+        },
+        {
+          "name": "topups_30d",
+          "meaning": "Top-ups in the last 30 days",
+          "classification": "internal"
+        },
+        {
+          "name": "amount_30d",
+          "meaning": "Amount in the last 30 days",
+          "classification": "internal"
+        },
+        {
+          "name": "days_since_last",
+          "meaning": "Days from the last top-up to the latest day in the data",
+          "classification": "internal"
+        },
+        {
+          "name": "preferred_channel",
+          "meaning": "Channel used most",
+          "classification": "internal"
+        }
+      ]
+    }
+  ],
+  "qualityMetrics": [
+    {
+      "number": 1,
+      "table": "topup_transactions",
+      "check": "No duplicate top-up id",
+      "dimension": "Uniqueness",
+      "target": "0 duplicates"
+    },
+    {
+      "number": 2,
+      "table": "topup_transactions",
+      "check": "Amount above 0 and at most 500",
+      "dimension": "Accuracy",
+      "target": "Other rows are set aside"
+    },
+    {
+      "number": 3,
+      "table": "topup_transactions",
+      "check": "Channel is APP, SHOP, USSD or VOUCHER",
+      "dimension": "Validity",
+      "target": "Other rows are set aside"
+    },
+    {
+      "number": 4,
+      "table": "topup_transactions",
+      "check": "Currency present",
+      "dimension": "Completeness",
+      "target": "Other rows are set aside"
+    },
+    {
+      "number": 5,
+      "table": "topup_daily_by_channel",
+      "check": "Daily totals equal the sum of transactions",
+      "dimension": "Consistency",
+      "target": "0 differences"
+    },
+    {
+      "number": 6,
+      "table": "topup_daily_by_channel",
+      "check": "Daily volume is not below 50 top-ups",
+      "dimension": "Completeness",
+      "target": "Warning below 50"
+    }
+  ],
+  "accessGroup": "grp_marketing_consumers"
+}

@@ -1,0 +1,163 @@
+{
+  "formatVersion": 1,
+  "requestId": "demo-marketing-campaigns",
+  "decision": "new",
+  "name": "campaigns",
+  "domain": "marketing",
+  "owners": [
+    "marketing-owner"
+  ],
+  "decisionSupported": "Which campaigns to repeat and which to stop.",
+  "consumers": "Marketing managers, weekly.",
+  "refreshFrequency": "weekly",
+  "goldTables": [
+    {
+      "name": "campaign_list",
+      "oneRowPer": "campaign",
+      "columns": [
+        {
+          "name": "campaign_id",
+          "meaning": "Campaign identifier",
+          "classification": "internal"
+        },
+        {
+          "name": "campaign_name",
+          "meaning": "Name of the campaign",
+          "classification": "public"
+        },
+        {
+          "name": "channel",
+          "meaning": "How customers were reached",
+          "classification": "public"
+        },
+        {
+          "name": "start_date",
+          "meaning": "First day",
+          "classification": "internal"
+        },
+        {
+          "name": "end_date",
+          "meaning": "Last day",
+          "classification": "internal"
+        },
+        {
+          "name": "budget_code",
+          "meaning": "Budget line that paid for it",
+          "classification": "confidential"
+        },
+        {
+          "name": "budget_amount",
+          "meaning": "Budget spent",
+          "classification": "internal"
+        }
+      ]
+    },
+    {
+      "name": "campaign_targets",
+      "oneRowPer": "campaign and customer",
+      "columns": [
+        {
+          "name": "campaign_id",
+          "meaning": "Campaign identifier",
+          "classification": "internal"
+        },
+        {
+          "name": "customer_id",
+          "meaning": "Customer identifier",
+          "classification": "internal"
+        },
+        {
+          "name": "msisdn",
+          "meaning": "Phone number",
+          "classification": "pii"
+        },
+        {
+          "name": "contacted",
+          "meaning": "Whether the customer was reached",
+          "classification": "internal"
+        },
+        {
+          "name": "converted",
+          "meaning": "Whether the customer took the offer",
+          "classification": "internal"
+        }
+      ]
+    },
+    {
+      "name": "campaign_results",
+      "oneRowPer": "campaign",
+      "columns": [
+        {
+          "name": "campaign_id",
+          "meaning": "Campaign identifier",
+          "classification": "internal"
+        },
+        {
+          "name": "contacted",
+          "meaning": "Customers reached",
+          "classification": "internal"
+        },
+        {
+          "name": "converted",
+          "meaning": "Customers who took the offer",
+          "classification": "internal"
+        },
+        {
+          "name": "conversion_rate",
+          "meaning": "Converted divided by contacted",
+          "classification": "internal"
+        },
+        {
+          "name": "cost_per_conversion",
+          "meaning": "Budget divided by converted; empty when nothing converted",
+          "classification": "internal"
+        }
+      ]
+    }
+  ],
+  "qualityMetrics": [
+    {
+      "number": 1,
+      "table": "campaign_results",
+      "check": "Conversions never exceed contacts",
+      "dimension": "Accuracy",
+      "target": "0 campaigns"
+    },
+    {
+      "number": 2,
+      "table": "campaign_targets",
+      "check": "Every target belongs to a known campaign",
+      "dimension": "Consistency",
+      "target": "0 unknown"
+    },
+    {
+      "number": 3,
+      "table": "campaign_targets",
+      "check": "One row per campaign and customer",
+      "dimension": "Uniqueness",
+      "target": "0 duplicates"
+    },
+    {
+      "number": 4,
+      "table": "campaign_list",
+      "check": "Channel is SMS, EMAIL or APP",
+      "dimension": "Validity",
+      "target": "Other rows are set aside"
+    },
+    {
+      "number": 5,
+      "table": "campaign_list",
+      "check": "End date is not before start date",
+      "dimension": "Validity",
+      "target": "Other rows are set aside"
+    },
+    {
+      "number": 6,
+      "table": "campaign_list",
+      "check": "No campaign without a budget code",
+      "dimension": "Completeness",
+      "target": "Warning otherwise"
+    }
+  ],
+  "accessGroup": "grp_marketing_consumers"
+}

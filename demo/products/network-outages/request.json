@@ -1,0 +1,32 @@
+{
+  "formatVersion": 1,
+  "requestId": "demo-network-outages",
+  "decision": "new",
+  "name": "outages",
+  "domain": "network",
+  "owners": ["network-owner"],
+  "decisionSupported": "Where outages cost the most time.",
+  "consumers": "Network operations, daily.",
+  "refreshFrequency": "daily",
+  "goldTables": [
+    {"name": "outage_incidents", "oneRowPer": "outage_id", "columns": [
+      {"name": "outage_id", "meaning": "Outage identifier", "classification": "internal"},
+      {"name": "started_at", "meaning": "When the outage started", "classification": "internal"},
+      {"name": "downtime_total", "meaning": "Minutes without service", "classification": "internal"},
+      {"name": "region", "meaning": "Region of the cell", "classification": "public"},
+      {"name": "cell_id", "meaning": "Cell that was down", "classification": "internal"},
+      {"name": "vendor_ticket_ref", "meaning": "Ticket at the equipment vendor", "classification": "confidential"},
+      {"name": "technician_phone", "meaning": "Phone of the technician on call", "classification": "pii"},
+      {"name": "site_coordinates", "meaning": "Position of the site", "classification": "restricted"}]},
+    {"name": "outages_by_region", "oneRowPer": "region and month", "columns": [
+      {"name": "region", "meaning": "Region", "classification": "public"},
+      {"name": "month", "meaning": "Month", "classification": "internal"},
+      {"name": "outage_count", "meaning": "Outages started in the month", "classification": "internal"},
+      {"name": "total_downtime", "meaning": "Minutes without service in the month", "classification": "internal"}]}
+  ],
+  "qualityMetrics": [
+    {"number": 1, "table": "outage_incidents", "check": "One row per outage", "dimension": "Uniqueness", "target": "0 duplicates"},
+    {"number": 2, "table": "outages_by_region", "check": "One row per region and month", "dimension": "Uniqueness", "target": "0 duplicates"}
+  ],
+  "accessGroup": "grp_network_consumers"
+}
