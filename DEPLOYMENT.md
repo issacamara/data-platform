@@ -296,7 +296,9 @@ The install configures no email (SMTP) server and no alerts, so nobody is told w
 
 Every 5 minutes, `data-requests.timer` on `dp-openmetadata` runs [`request-sync.py`](deploy/compose/openmetadata/request-sync.py). For each decided data request it creates the GitHub project, if the product is new, and opens an issue. It needs a GitHub key. Without one, the deploy skips this part, says so, and changes nothing.
 
-`KIT_REF` in the script pins the commit of the data product kit that generates projects. It must be a commit with the `request_file` question.
+Each gold column of a request is classified `Public`, `Internal`, `Confidential`, `PII` or `Restricted`. The product's consumer group sees `Confidential` values as their last 4 characters, `PII` as a hash and `Restricted` as empty.
+
+`KIT_REF` in the script pins the commit of the data product kit that generates projects. It must be a commit with the `request_file` question and the `fill` choice of the `demo` workflow.
 
 1. Create a fine-grained personal access token on the account that owns the repos, with access to **all repositories**, because it must reach the ones it creates. Repository permissions: **Administration**, **Contents**, **Workflows**, **Issues**, **Environments** and **Variables** read and write, **Metadata** read.
 2. Apply `infra/gcp/bootstrap`, which creates the empty secret `DEMO_REQUEST_GITHUB_TOKEN`. Only the bootstrap account can read it. Unlike the other secrets, [`remote.sh`](deploy/remote.sh) reads it just before installing the script, so no other step or command of the job receives it.
