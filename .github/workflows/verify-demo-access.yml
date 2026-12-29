@@ -1,0 +1,35 @@
+name: Verify demo access
+
+# What each demo user sees in the demo products. Started by hand, after a platform deploy or a change of a product.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: data-platform-demo
+  cancel-in-progress: false
+
+jobs:
+  access:
+    runs-on: ubuntu-latest
+    environment: demo
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: dp-github-product@${{ vars.GCP_PROJECT }}.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v3
+      - name: Compare what each user reads
+        env:
+          GCP_PROJECT: ${{ vars.GCP_PROJECT }}
+          GCP_ZONE: ${{ vars.GCP_ZONE }}
+        run: |
+          gcloud compute start-iap-tunnel dp-trino 8443 --local-host-port=127.0.0.1:8443 \
+            --zone="$GCP_ZONE" --project="$GCP_PROJECT" > "$RUNNER_TEMP/tunnel.log" 2>&1 &
+          for _ in $(seq 60); do (exec 3<>/dev/tcp/127.0.0.1/8443) 2>/dev/null && break; sleep 1; done
+          python3 demo/check_access.py || { cat "$RUNNER_TEMP/tunnel.log"; exit 1; }
