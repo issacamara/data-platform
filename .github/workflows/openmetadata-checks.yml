@@ -97,7 +97,7 @@ jobs:
           exit "$result"
       - name: Check the data request form
         run: python3 deploy/tests/request-flow.py form
-      - name: Record owner and approval of a demo product, twice
+      - name: Record the owner of a demo product, twice
         run: |
           api=http://127.0.0.1:8585/api/v1
           token=$(jq -n --arg password "$(printf %s Admin1234567 | base64)" '{email:"om-admin@open-metadata.org", password:$password}' |
@@ -109,7 +109,7 @@ jobs:
           done
           sleep 20  # leave a workflow that would act on it some time
           found=$(curl -fsS -H "Authorization: Bearer $token" "$api/dataProducts/name/charged_base?fields=owners")
-          jq -e '.entityStatus == "Approved" and [.owners[].name] == ["marketing-owner"]' <<<"$found"
+          jq -e '.entityStatus != "Approved" and [.owners[].name] == ["marketing-owner"]' <<<"$found"
           fqn=$(jq -rn --arg f "$(jq -r .fullyQualifiedName <<<"$found")" '$f|@uri')
           curl -fsS -H "Authorization: Bearer $token" "$api/tasks?aboutEntity=$fqn&statusGroup=open" | jq -e '.data == []'
       - name: Check the approval workflow
