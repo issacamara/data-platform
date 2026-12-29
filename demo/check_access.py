@@ -32,7 +32,7 @@ def problems(tier: str, clear: list, seen: list) -> list[str]:
         return [] if clear == seen else ["differs from the value"]
     if tier == "restricted":
         return [] if all(s is None for s in seen) else ["is not empty"]
-    if any(str(c) == str(s) for c, s in pairs):
+    if any(s is None or str(c) == str(s) for c, s in pairs):
         return ["is not masked"]
     if tier == "confidential" and any(str(c)[-4:] != str(s)[-4:] for c, s in pairs):
         return ["does not end with the last 4 characters"]

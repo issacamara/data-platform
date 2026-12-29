@@ -216,7 +216,7 @@ The [NiFi playbook](deploy/ansible/install-nifi.yml) pins NiFi 2.13.0 and deploy
 
 A platform `deploy` also generates, runs and publishes five products with made-up data, defined in [`demo/products`](demo/products): charged base, top-ups and campaigns (marketing), cell traffic and customer traffic (network). Each gets an owner and an approval in OpenMetadata, both labelled as demo data. A product made by hand with the same name is left alone, and that product's deployment fails.
 
-**Setup, once.** The kit is private, so the runs need a read-only key for it: a deploy key of `data-product-kit` without write access, whose private half is the Actions secret `KIT_DEPLOY_KEY` of this repository. Pull requests from forks do not receive it.
+**Setup, once.** The kit is private, so the runs need a read-only key for it: a deploy key of `data-product-kit` without write access, whose private half is the Actions secret `KIT_DEPLOY_KEY` of this repository. Pull requests from forks do not receive it. Without the key, the products job of a platform deploy fails; the platform itself is installed.
 
 | Workflow | Use |
 |---|---|

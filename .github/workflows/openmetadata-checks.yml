@@ -104,7 +104,7 @@ jobs:
             curl -fsS -H 'Content-Type: application/json' -d @- "$api/users/login" | jq -er .accessToken)
           bot_id=$(curl -fsS -H "Authorization: Bearer $token" "$api/users/name/dp-publisher-bot" | jq -er .id)
           bot=$(curl -fsS -H "Authorization: Bearer $token" "$api/users/token/$bot_id" | jq -er .JWTToken)
-          for run in 1 2; do
+          for _ in 1 2; do
             OM_URL=http://127.0.0.1:8585 OM_TOKEN="$bot" python3 demo/seed_catalog.py marketing-charged_base
           done
           sleep 20  # leave a workflow that would act on it some time

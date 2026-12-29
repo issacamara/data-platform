@@ -27,6 +27,20 @@ def csv_text(rows: list[dict]) -> str:
     return out.getvalue()
 
 
+def keep_requested(overlay: list[dict], generated: list[dict]) -> list[dict]:
+    """The overlay's tables, with what the kit wrote from the request: approved targets and column meanings of gold."""
+    kit = {t["name"]: t for t in generated}
+    for table in overlay:
+        if not table["physicalName"].split(".")[0].endswith("_gold"):
+            continue
+        meanings = {p["name"]: p["description"] for p in kit[table["name"]]["properties"] if "description" in p}
+        table["quality"] = (kit[table["name"]].get("quality") or []) + (table.get("quality") or [])
+        for column in table["properties"]:
+            if column["name"] in meanings:
+                column["description"] = meanings[column["name"]]
+    return overlay
+
+
 def build(product_id: str, kit: Path, out: Path) -> None:
     """A complete project in `out`, with its virtual environment in `out`/.venv."""
     import yaml  # not needed by the tests of csv_text
@@ -53,12 +67,8 @@ def build(product_id: str, kit: Path, out: Path) -> None:
 
     overlay = yaml.safe_load((source / "contract.yaml").read_text(encoding="utf-8"))
     contract, product = read("contracts/odcs/contract.yaml"), read("contracts/odps/product.yaml")
-    # The approved targets the kit wrote from the request stay with their tables.
-    targets = {t["name"]: t.get("quality") or [] for t in contract["schema"]}
-    for table in overlay["schema"]:
-        if table["physicalName"].split(".")[0].endswith("_gold"):
-            table["quality"] = targets[table["name"]] + (table.get("quality") or [])
-    contract["schema"], contract["status"], product["status"] = overlay["schema"], "active", "active"
+    contract["schema"] = keep_requested(overlay["schema"], contract["schema"])
+    contract["status"] = product["status"] = "active"
     for sla in contract["slaProperties"]:
         if sla["property"] == "latency":
             sla["value"] = overlay["latency"]
@@ -82,7 +92,7 @@ def build(product_id: str, kit: Path, out: Path) -> None:
         for sql in (source / layer).glob("*.sql"):
             shutil.copy(sql, package / layer / sql.name)
 
-    env = {**os.environ, "VIRTUAL_ENV": str(out.resolve() / ".venv"), "DP_OFFLINE": "1", "DP_ENV": "demo",
+    env = {**os.environ, "VIRTUAL_ENV": str(out.resolve() / ".venv"), "DP_OFFLINE": "1", "DP_ENV": "demo", "UV_EXCLUDE_NEWER": pin["PACKAGES_BEFORE"],
            "PATH": f"{out.resolve() / '.venv/bin'}{os.pathsep}{os.environ['PATH']}"}
     for command in (["uv", "venv", "--python", "3.12"], ["uv", "pip", "install", "-e", ".[dev,runtime]"], ["make", "generate"]):
         subprocess.run(command, cwd=out, env=env, check=True)
