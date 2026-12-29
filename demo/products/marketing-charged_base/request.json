@@ -1,0 +1,38 @@
+{
+  "formatVersion": 1,
+  "requestId": "demo-marketing-charged-base",
+  "decision": "new",
+  "name": "charged_base",
+  "domain": "marketing",
+  "owners": ["marketing-owner"],
+  "decisionSupported": "Which regions are losing paying customers.",
+  "consumers": "Marketing managers, weekly.",
+  "refreshFrequency": "daily",
+  "goldTables": [
+    {"name": "charged_subscribers", "oneRowPer": "subscriber and day", "columns": [
+      {"name": "day", "meaning": "Day the subscriber is counted", "classification": "internal"},
+      {"name": "customer_id", "meaning": "Customer identifier", "classification": "internal"},
+      {"name": "msisdn", "meaning": "Phone number", "classification": "pii"},
+      {"name": "account_ref", "meaning": "Billing account reference", "classification": "confidential"},
+      {"name": "region", "meaning": "Sales region", "classification": "public"},
+      {"name": "plan_code", "meaning": "Tariff plan", "classification": "internal"},
+      {"name": "charges_30d", "meaning": "Charges above zero in the 30 days up to the day", "classification": "internal"},
+      {"name": "amount_30d", "meaning": "Amount charged in the 30 days up to the day", "classification": "internal"}]},
+    {"name": "charged_base_by_region", "oneRowPer": "region and day", "columns": [
+      {"name": "day", "meaning": "Day counted", "classification": "internal"},
+      {"name": "region", "meaning": "Sales region", "classification": "public"},
+      {"name": "charged_subscribers", "meaning": "Subscribers with a charge in the 30 days up to the day", "classification": "internal"},
+      {"name": "total_subscribers", "meaning": "Subscribers of the region", "classification": "internal"},
+      {"name": "charged_ratio", "meaning": "Charged subscribers divided by all subscribers", "classification": "internal"},
+      {"name": "amount_30d", "meaning": "Amount charged in the 30 days up to the day", "classification": "internal"}]}
+  ],
+  "qualityMetrics": [
+    {"number": 1, "table": "charged_subscribers", "check": "One row per subscriber and day", "dimension": "Uniqueness", "target": "0 duplicates"},
+    {"number": 2, "table": "charged_subscribers", "check": "Region is one of the five", "dimension": "Validity", "target": "Other rows are set aside"},
+    {"number": 3, "table": "charged_subscribers", "check": "Every charge belongs to a known subscriber", "dimension": "Consistency", "target": "0 unknown"},
+    {"number": 4, "table": "charged_base_by_region", "check": "Regional counts add up to the subscriber rows", "dimension": "Consistency", "target": "0 differences"},
+    {"number": 5, "table": "charged_base_by_region", "check": "Charged ratio between 0 and 1", "dimension": "Accuracy", "target": "No value outside"},
+    {"number": 6, "table": "charged_base_by_region", "check": "Latest day is today or yesterday", "dimension": "Timeliness", "target": "At most 1 day old"}
+  ],
+  "accessGroup": "grp_marketing_consumers"
+}
