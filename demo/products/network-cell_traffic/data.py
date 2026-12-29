@@ -24,7 +24,7 @@ def tables() -> dict[str, list[dict[str, str]]]:
                 if (i, day, hour) == MISSING:
                     continue
                 load = rng.uniform(85, 97) if i in BUSY and 18 <= hour <= 21 else rng.uniform(10, 75)
-                counters.append({"cell_id": cell_id(i), "measured_at": f"{{{{today-{day}}}}} {hour:02d}:00:00",
+                counters.append({"measured_at": f"{{{{today-{day}}}}} {hour:02d}:00:00", "cell_id": cell_id(i),
                                  "data_gb": f"{load * rng.uniform(1, 2):.2f}", "voice_minutes": f"{load * rng.uniform(5, 15):.2f}",
                                  "active_users": str(int(load * rng.uniform(2, 6))), "load_pct": f"{load:.2f}"})
     return {"cells_raw": cells, "cell_counters_raw": counters}
