@@ -151,7 +151,7 @@ class RequestTest(unittest.TestCase):
             "owners": {**product(), "owners": []},
             "goldTables": product(goldTables=rows(tables, ["a b", "x"])),
             "goldColumns": product(goldColumns=rows(columns, ["churn_monthly", "A", "m", "Public"])),
-            "classification": product(goldColumns=rows(columns, ["churn_monthly", "a", "m", "Confidential"])),
+            "classification": product(goldColumns=rows(columns, ["churn_monthly", "a", "m", "Secret"])),
             "tables differ": product(goldColumns=rows(columns, ["churn_daily", "a", "m", "Public"])),
             "qualityMetrics": product(qualityMetrics=None),
             "refreshFrequency": product(refreshFrequency=["Hourly"]),
@@ -175,6 +175,14 @@ class RequestTest(unittest.TestCase):
                 self.assertEqual((failed, gh.calls), (1, []))
                 self.assertIn(field, output)
 
+
+    def test_every_tier_is_passed_on(self):
+        columns = ["Table", "Column", "Meaning or calculation", "Classification"]
+        tiers = ["Public", "Internal", "Confidential", "PII", "Restricted"]
+        asked = product(goldColumns=rows(columns, *(["churn_monthly", f"c{i}", "m", t] for i, t in enumerate(tiers))))
+        table, = SYNC["to_request"](asked)["goldTables"]
+        self.assertEqual([c["classification"] for c in table["columns"]],
+                         ["public", "internal", "confidential", "pii", "restricted"])
 
     def test_longest_names(self):
         request = SYNC["to_request"]({**product(), "name": "n" * 40, "domains": [{"name": "d" * 19}]})
