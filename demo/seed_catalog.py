@@ -30,8 +30,9 @@ def fields(request: dict) -> dict:
         "goldColumns": table(["Table", "Column", "Meaning or calculation", "Classification"],
                              [[t["name"], c["name"], c["meaning"], TIERS[c["classification"]]]
                               for t in tables for c in t["columns"]]),
-        "qualityMetrics": table(["Table", "What is checked", "Dimension", "Target"],
-                                [[m["table"], m["check"], m["dimension"], m["target"]] for m in request["qualityMetrics"]]),
+        "qualityMetrics": table(["Table", "Column", "Test type", "Parameters", "Description"],
+                                [[m["table"], m["column"], m["testType"], m["parameters"], m["description"]]
+                                 for m in request["qualityMetrics"]]),
         "accessGroup": request["accessGroup"],
         "readyForReview": ["No"],  # so that neither the approval workflow nor request-sync acts on it
     }

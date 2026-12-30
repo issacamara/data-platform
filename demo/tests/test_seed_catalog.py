@@ -38,6 +38,8 @@ def test_creates_the_product_with_its_owner_and_no_approval():
     # Not ready for review: neither the approval workflow nor request-sync acts on it.
     assert made["extension"]["readyForReview"] == ["No"]
     assert made["extension"]["accessGroup"] == "grp_marketing_consumers"
+    assert made["extension"]["qualityMetrics"]["columns"] == ["Table", "Column", "Test type", "Parameters", "Description"]
+    assert made["extension"]["qualityMetrics"]["rows"][4]["Column"] == "charged_ratio"
     tiers = {row["Column"]: row["Classification"] for row in made["extension"]["goldColumns"]["rows"]}
     assert (tiers["msisdn"], tiers["account_ref"], tiers["region"]) == ("PII", "Confidential", "Public")
 

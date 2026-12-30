@@ -1,5 +1,5 @@
 {
-  "formatVersion": 1,
+  "formatVersion": 2,
   "requestId": "demo-network-customer-traffic",
   "decision": "new",
   "name": "customer_traffic",
@@ -103,44 +103,50 @@
     {
       "number": 1,
       "table": "customer_usage_daily",
-      "check": "Customer id and IMSI present",
-      "dimension": "Completeness",
-      "target": "Other rows are set aside"
+      "column": "",
+      "testType": "tableCustomSQLQuery",
+      "parameters": "",
+      "description": "Customer id and IMSI present. Other rows are set aside"
     },
     {
       "number": 2,
       "table": "customer_usage_daily",
-      "check": "Service is VOICE, SMS or DATA",
-      "dimension": "Validity",
-      "target": "Other rows are set aside"
+      "column": "service_type",
+      "testType": "columnValuesToBeInSet",
+      "parameters": "allowedValues=VOICE,SMS,DATA",
+      "description": "Service is VOICE, SMS or DATA. Other rows are set aside"
     },
     {
       "number": 3,
       "table": "customer_usage_daily",
-      "check": "Duration and volume within daily limits",
-      "dimension": "Accuracy",
-      "target": "Other rows are set aside"
+      "column": "",
+      "testType": "tableCustomSQLQuery",
+      "parameters": "",
+      "description": "Duration and volume within daily limits. Other rows are set aside"
     },
     {
       "number": 4,
       "table": "customer_usage_daily",
-      "check": "No duplicate record",
-      "dimension": "Uniqueness",
-      "target": "0 duplicates"
+      "column": "",
+      "testType": "tableCustomSQLQuery",
+      "parameters": "",
+      "description": "No duplicate record"
     },
     {
       "number": 5,
       "table": "usage_by_region",
-      "check": "Regional totals equal customer totals",
-      "dimension": "Consistency",
-      "target": "0 differences"
+      "column": "",
+      "testType": "tableCustomSQLQuery",
+      "parameters": "",
+      "description": "Regional totals equal customer totals"
     },
     {
       "number": 6,
       "table": "usage_by_region",
-      "check": "Latest day is today or yesterday",
-      "dimension": "Timeliness",
-      "target": "At most 1 day old"
+      "column": "",
+      "testType": "tableRowInsertedCountToBeBetween",
+      "parameters": "columnName=day; rangeType=DAY; rangeInterval=1; min=1",
+      "description": "Latest day is today or yesterday"
     }
   ],
   "accessGroup": "grp_network_consumers"
