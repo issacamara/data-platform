@@ -1,5 +1,5 @@
 {
-  "formatVersion": 1,
+  "formatVersion": 2,
   "requestId": "demo-marketing-campaigns",
   "decision": "new",
   "name": "campaigns",
@@ -119,44 +119,50 @@
     {
       "number": 1,
       "table": "campaign_results",
-      "check": "Conversions never exceed contacts",
-      "dimension": "Accuracy",
-      "target": "0 campaigns"
+      "column": "",
+      "testType": "tableCustomSQLQuery",
+      "parameters": "",
+      "description": "Conversions never exceed contacts"
     },
     {
       "number": 2,
       "table": "campaign_targets",
-      "check": "Every target belongs to a known campaign",
-      "dimension": "Consistency",
-      "target": "0 unknown"
+      "column": "",
+      "testType": "tableCustomSQLQuery",
+      "parameters": "",
+      "description": "Every target belongs to a known campaign"
     },
     {
       "number": 3,
       "table": "campaign_targets",
-      "check": "One row per campaign and customer",
-      "dimension": "Uniqueness",
-      "target": "0 duplicates"
+      "column": "",
+      "testType": "tableCustomSQLQuery",
+      "parameters": "",
+      "description": "One row per campaign and customer"
     },
     {
       "number": 4,
       "table": "campaign_list",
-      "check": "Channel is SMS, EMAIL or APP",
-      "dimension": "Validity",
-      "target": "Other rows are set aside"
+      "column": "channel",
+      "testType": "columnValuesToBeInSet",
+      "parameters": "allowedValues=SMS,EMAIL,APP",
+      "description": "Channel is SMS, EMAIL or APP. Other rows are set aside"
     },
     {
       "number": 5,
       "table": "campaign_list",
-      "check": "End date is not before start date",
-      "dimension": "Validity",
-      "target": "Other rows are set aside"
+      "column": "",
+      "testType": "tableCustomSQLQuery",
+      "parameters": "",
+      "description": "End date is not before start date. Other rows are set aside"
     },
     {
       "number": 6,
       "table": "campaign_list",
-      "check": "No campaign without a budget code",
-      "dimension": "Completeness",
-      "target": "Warning otherwise"
+      "column": "",
+      "testType": "tableCustomSQLQuery",
+      "parameters": "",
+      "description": "No campaign without a budget code. Warning otherwise"
     }
   ],
   "accessGroup": "grp_marketing_consumers"

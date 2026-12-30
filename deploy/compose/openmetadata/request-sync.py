@@ -20,8 +20,17 @@ BOT = "request-sync"
 LABEL = "data-request"
 KIT = f"{OWNER}/data-product-kit"
 # The commit of the kit that generates projects. It must have the request_file question.
-KIT_REF = "f62916a7b8c8f2d742c75c90931ae31b8dc22985"
+KIT_REF = "d44cdbdbf25944eeef9a0a4904fbbe03aa3da725"
 COPIER = "copier@9.19.1"
+# The test definitions of OpenMetadata 2.1.1; the same list is in request-workflow.json.
+TEST_TYPES = tuple("""
+    tableColumnCountToBeBetween tableColumnCountToEqual tableColumnNameToExist tableColumnToMatchSet tableCustomSQLQuery
+    tableDiff tableRowCountToBeBetween tableRowCountToEqual tableRowInsertedCountToBeBetween
+    columnValueMaxToBeBetween columnValueMeanToBeBetween columnValueMedianToBeBetween columnValueMinToBeBetween
+    columnValueStdDevToBeBetween columnValueLengthsToBeBetween columnValuesMissingCount columnValuesSumToBeBetween
+    columnValuesToBeAtExpectedLocation columnValuesToBeBetween columnValuesToBeInSet columnValuesToBeNotInSet
+    columnValuesToBeNotNull columnValuesToBeUnique columnValuesToMatchRegex columnValuesToNotMatchRegex
+""".split())
 # Copier and the kit's own tools run next to the GitHub key: no package published after this date.
 PACKAGES_BEFORE = "2026-12-13T00:00:00Z"
 IDENTIFIER = r"[a-z][a-z0-9_]{0,39}"
@@ -131,6 +140,22 @@ def rows(extension, field):
     return found
 
 
+def optional(value):
+    """A cell that may be left empty; blank counts as empty."""
+    return value if isinstance(value, str) and value.strip() else ""
+
+
+def quality_metric(number, row, tables):
+    kind = matching(row.get("Test type"), "|".join(TEST_TYPES), "qualityMetrics, Test type")
+    column = optional(row.get("Column"))
+    allowed = [c["name"] for c in tables[row["Table"]]["columns"]] if kind.startswith("column") else [""]
+    if column not in allowed:
+        raise ValueError("qualityMetrics, Column: a column test needs a column of its table, a table test none")
+    return {"number": number, "table": row["Table"], "column": column, "testType": kind,
+            "parameters": optional(row.get("Parameters")),
+            "description": text(row.get("Description"), "qualityMetrics, Description")}
+
+
 def to_request(product):
     """The design's request.json, from a data product in the version the office decided on."""
     extension = product.get("extension") or {}
@@ -168,7 +193,7 @@ def to_request(product):
             "classification": classification.lower()})
 
     request = {
-        "formatVersion": 1,
+        "formatVersion": 2,
         "requestId": product["id"],
         "decision": "new" if status == "Approved" else "existing",
         "name": name,
@@ -178,12 +203,7 @@ def to_request(product):
         "consumers": text(extension.get("consumers"), "consumers"),
         "refreshFrequency": frequency.lower(),
         "goldTables": list(tables.values()),
-        "qualityMetrics": [
-            {"number": number, "table": row["Table"],
-             "check": text(row.get("What is checked"), "qualityMetrics, What is checked"),
-             "dimension": text(row.get("Dimension"), "qualityMetrics, Dimension"),
-             "target": text(row.get("Target"), "qualityMetrics, Target")}
-            for number, row in enumerate(metrics, 1)],
+        "qualityMetrics": [quality_metric(number, row, tables) for number, row in enumerate(metrics, 1)],
     }
     if status == "Approved":
         request["accessGroup"] = matching(extension.get("accessGroup"), GROUP, "accessGroup")
@@ -215,7 +235,8 @@ def issue_body(request):
         for table in request["goldTables"])
     checklist = "\n".join(
         f"{metric['number']}. [ ] Metric {metric['number']}\n\n" + fenced(
-            f"{metric['table']}: {metric['check']}\nDimension: {metric['dimension']}\nTarget: {metric['target']}",
+            f"{'.'.join(filter(None, (metric['table'], metric['column'])))}: {metric['description']}\n"
+            f"Test type: {metric['testType']}\nParameters: {metric['parameters']}",
             " " * (len(str(metric["number"])) + 2))
         for metric in request["qualityMetrics"])
     return "\n\n".join([

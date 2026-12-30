@@ -1,5 +1,5 @@
 {
-  "formatVersion": 1,
+  "formatVersion": 2,
   "requestId": "demo-marketing-top-ups",
   "decision": "new",
   "name": "top_ups",
@@ -139,44 +139,50 @@
     {
       "number": 1,
       "table": "topup_transactions",
-      "check": "No duplicate top-up id",
-      "dimension": "Uniqueness",
-      "target": "0 duplicates"
+      "column": "topup_id",
+      "testType": "columnValuesToBeUnique",
+      "parameters": "",
+      "description": "No duplicate top-up id"
     },
     {
       "number": 2,
       "table": "topup_transactions",
-      "check": "Amount above 0 and at most 500",
-      "dimension": "Accuracy",
-      "target": "Other rows are set aside"
+      "column": "amount",
+      "testType": "columnValuesToBeBetween",
+      "parameters": "minValue=0.01; maxValue=500",
+      "description": "Amount above 0 and at most 500. Other rows are set aside"
     },
     {
       "number": 3,
       "table": "topup_transactions",
-      "check": "Channel is APP, SHOP, USSD or VOUCHER",
-      "dimension": "Validity",
-      "target": "Other rows are set aside"
+      "column": "channel",
+      "testType": "columnValuesToBeInSet",
+      "parameters": "allowedValues=APP,SHOP,USSD,VOUCHER",
+      "description": "Channel is APP, SHOP, USSD or VOUCHER. Other rows are set aside"
     },
     {
       "number": 4,
       "table": "topup_transactions",
-      "check": "Currency present",
-      "dimension": "Completeness",
-      "target": "Other rows are set aside"
+      "column": "currency",
+      "testType": "columnValuesToBeNotNull",
+      "parameters": "",
+      "description": "Currency present. Other rows are set aside"
     },
     {
       "number": 5,
       "table": "topup_daily_by_channel",
-      "check": "Daily totals equal the sum of transactions",
-      "dimension": "Consistency",
-      "target": "0 differences"
+      "column": "",
+      "testType": "tableCustomSQLQuery",
+      "parameters": "",
+      "description": "Daily totals equal the sum of transactions"
     },
     {
       "number": 6,
       "table": "topup_daily_by_channel",
-      "check": "Daily volume is not below 50 top-ups",
-      "dimension": "Completeness",
-      "target": "Warning below 50"
+      "column": "",
+      "testType": "tableCustomSQLQuery",
+      "parameters": "",
+      "description": "Daily volume is not below 50 top-ups. Warning below 50"
     }
   ],
   "accessGroup": "grp_marketing_consumers"

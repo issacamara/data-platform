@@ -33,8 +33,10 @@ FIELDS = [
      "At least one column per table, classified Public, Internal, Confidential, PII or Restricted. Consumers see "
      "Confidential as its last 4 characters, PII as a hash and Restricted as empty. Example: churn_monthly, "
      "churn_rate, customers lost in the month / customers at its start, Internal."),
-    ("qualityMetrics", "Quality metrics", "table-cp", table("Table", "What is checked", "Dimension", "Target"),
-     "At least one check per table. Example: churn_monthly, one row per region and month, Uniqueness, 0 duplicates."),
+    ("qualityMetrics", "Quality metrics", "table-cp", table("Table", "Column", "Test type", "Parameters", "Description"),
+     "At least one check per table. Test type: the name of an OpenMetadata test, or tableCustomSQLQuery for any other "
+     "check, described in words. Column: only for a column test. Example: churn_monthly, churn_rate, "
+     "columnValuesToBeBetween, minValue=0; maxValue=1, Churn rate is a share."),
     ("accessGroup", "Access group", "string", None,
      "Data Governance Office, for a new product: the exact directory group that may read it. Example: grp_marketing_consumers."),
     ("targetProduct", "Target product", "entityReference", ["dataProduct"],

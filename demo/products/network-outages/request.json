@@ -1,5 +1,5 @@
 {
-  "formatVersion": 1,
+  "formatVersion": 2,
   "requestId": "demo-network-outages",
   "decision": "new",
   "name": "outages",
@@ -25,8 +25,8 @@
       {"name": "total_downtime", "meaning": "Minutes without service in the month", "classification": "internal"}]}
   ],
   "qualityMetrics": [
-    {"number": 1, "table": "outage_incidents", "check": "One row per outage", "dimension": "Uniqueness", "target": "0 duplicates"},
-    {"number": 2, "table": "outages_by_region", "check": "One row per region and month", "dimension": "Uniqueness", "target": "0 duplicates"}
+    {"number": 1, "table": "outage_incidents", "column": "", "testType": "tableCustomSQLQuery", "parameters": "", "description": "One row per outage"},
+    {"number": 2, "table": "outages_by_region", "column": "", "testType": "tableCustomSQLQuery", "parameters": "", "description": "One row per region and month"}
   ],
   "accessGroup": "grp_network_consumers"
 }

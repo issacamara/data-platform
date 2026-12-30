@@ -1,5 +1,5 @@
 {
-  "formatVersion": 1,
+  "formatVersion": 2,
   "requestId": "demo-marketing-charged-base",
   "decision": "new",
   "name": "charged_base",
@@ -27,12 +27,12 @@
       {"name": "amount_30d", "meaning": "Amount charged in the 30 days up to the day", "classification": "internal"}]}
   ],
   "qualityMetrics": [
-    {"number": 1, "table": "charged_subscribers", "check": "One row per subscriber and day", "dimension": "Uniqueness", "target": "0 duplicates"},
-    {"number": 2, "table": "charged_subscribers", "check": "Region is one of the five", "dimension": "Validity", "target": "Other rows are set aside"},
-    {"number": 3, "table": "charged_subscribers", "check": "Every charge belongs to a known subscriber", "dimension": "Consistency", "target": "0 unknown"},
-    {"number": 4, "table": "charged_base_by_region", "check": "Regional counts add up to the subscriber rows", "dimension": "Consistency", "target": "0 differences"},
-    {"number": 5, "table": "charged_base_by_region", "check": "Charged ratio between 0 and 1", "dimension": "Accuracy", "target": "No value outside"},
-    {"number": 6, "table": "charged_base_by_region", "check": "Latest day is today or yesterday", "dimension": "Timeliness", "target": "At most 1 day old"}
+    {"number": 1, "table": "charged_subscribers", "column": "", "testType": "tableCustomSQLQuery", "parameters": "", "description": "One row per subscriber and day"},
+    {"number": 2, "table": "charged_subscribers", "column": "region", "testType": "columnValuesToBeInSet", "parameters": "allowedValues=NORTH,SOUTH,EAST,WEST,CENTRAL", "description": "Region is one of the five. Other rows are set aside"},
+    {"number": 3, "table": "charged_subscribers", "column": "", "testType": "tableCustomSQLQuery", "parameters": "", "description": "Every charge belongs to a known subscriber"},
+    {"number": 4, "table": "charged_base_by_region", "column": "", "testType": "tableCustomSQLQuery", "parameters": "", "description": "Regional counts add up to the subscriber rows"},
+    {"number": 5, "table": "charged_base_by_region", "column": "charged_ratio", "testType": "columnValuesToBeBetween", "parameters": "minValue=0; maxValue=1", "description": "Charged ratio between 0 and 1"},
+    {"number": 6, "table": "charged_base_by_region", "column": "", "testType": "tableRowInsertedCountToBeBetween", "parameters": "columnName=day; rangeType=DAY; rangeInterval=1; min=1", "description": "Latest day is today or yesterday"}
   ],
   "accessGroup": "grp_marketing_consumers"
 }

@@ -19,9 +19,9 @@ OWNER_FIELDS = {
                     "rows": [{"Table": "churn_monthly", "Column": "churn_rate",
                               "Meaning or calculation": "Customers lost / customers at start",
                               "Classification": "Internal"}]},
-    "qualityMetrics": {"columns": ["Table", "What is checked", "Dimension", "Target"],
-                       "rows": [{"Table": "churn_monthly", "What is checked": "One row per region and month",
-                                 "Dimension": "Uniqueness", "Target": "0 duplicates"}]},
+    "qualityMetrics": {"columns": ["Table", "Column", "Test type", "Parameters", "Description"],
+                       "rows": [{"Table": "churn_monthly", "Test type": "tableCustomSQLQuery",
+                                 "Description": "One row per region and month"}]},
     "readyForReview": ["No"],
 }
 PROPERTIES = {*OWNER_FIELDS, "accessGroup", "targetProduct", "requestIssue", "repository"}
@@ -116,8 +116,24 @@ def two_rows(field, name="usage_monthly"):
     return table
 
 
+COLUMN_TEST = {"Test type": "columnValuesToBeNotNull", "Column": "churn_rate"}
 INCOMPLETE = {
     "no gold table": ready_fields(goldTables=None),
+    "an unknown test type": ready_fields(qualityMetrics=with_row("qualityMetrics", **{"Test type": "freshness"})),
+    "a column test without column": ready_fields(
+        qualityMetrics=with_row("qualityMetrics", **{**COLUMN_TEST, "Column": ""})),
+    "a table test with a column": ready_fields(qualityMetrics=with_row("qualityMetrics", Column="churn_rate")),
+    "a column that is not listed": ready_fields(
+        qualityMetrics=with_row("qualityMetrics", **{**COLUMN_TEST, "Column": "other"})),
+    "a column of another gold table": ready_fields(
+        goldTables=two_rows("goldTables"),
+        goldColumns={**OWNER_FIELDS["goldColumns"], "rows": OWNER_FIELDS["goldColumns"]["rows"] + [
+            {**OWNER_FIELDS["goldColumns"]["rows"][0], "Table": "usage_monthly", "Column": "minutes"}]},
+        qualityMetrics={**OWNER_FIELDS["qualityMetrics"], "rows": [
+            {**OWNER_FIELDS["qualityMetrics"]["rows"][0], **COLUMN_TEST, "Column": "minutes"},
+            {**OWNER_FIELDS["qualityMetrics"]["rows"][0], "Table": "usage_monthly"}]}),
+    "a table test with a column of spaces": ready_fields(qualityMetrics=with_row("qualityMetrics", Column=" ")),
+    "a metric without description": ready_fields(qualityMetrics=with_row("qualityMetrics", Description="")),
     "a gold table without columns": ready_fields(
         goldTables=two_rows("goldTables"), qualityMetrics=two_rows("qualityMetrics")),
     "a gold table without quality metric": ready_fields(
@@ -218,6 +234,9 @@ def workflow():
     first = tables["goldColumns"]["rows"][0]
     tables["goldColumns"]["rows"] += [{**first, "Column": f"tier_{n}", "Classification": tier}
                                       for n, tier in enumerate(["Public", "Confidential", "PII", "Restricted"])]
+    # A column test next to the table tests, on the other table.
+    tables["qualityMetrics"]["rows"].append({**tables["qualityMetrics"]["rows"][1], **COLUMN_TEST,
+                                             "Parameters": "none"})
     product, task = submit(ready_fields(**tables), **LONGEST)
     assert len(product["name"]) == 40, product["name"]
     path = f"dataProducts/{product['id']}"

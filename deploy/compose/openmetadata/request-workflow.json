@@ -39,7 +39,7 @@
     {
       "type": "automatedTask", "subType": "checkEntityAttributesTask", "name": "CheckContent",
       "displayName": "Are the tables consistent?",
-      "description": "Every cell is filled, columns are Public, Internal, Confidential, PII or Restricted, and the three lists name the same tables. No product, table or column name contains todo, and area and product name have at most 59 characters together (substr -60 is empty below 60). Product, area, table and column names match ^[a-z][a-z0-9_]{0,39}$, checked one position at a time (substr is empty past the end, and empty is in any text). No table is listed twice, nor a column in one table. Each reduce starts from the text or list to check and empties it at the first fault.",
+      "description": "Every cell is filled, columns are Public, Internal, Confidential, PII or Restricted, and the three lists name the same tables. No product, table or column name contains todo, and area and product name have at most 59 characters together (substr -60 is empty below 60). Product, area, table and column names match ^[a-z][a-z0-9_]{0,39}$, checked one position at a time (substr is empty past the end, and empty is in any text). No table is listed twice, nor a column in one table. A quality metric names an OpenMetadata test; a column test names a column of its table, a table test none. Each reduce starts from the text or list to check and empties it at the first fault.",
       "config": {"rules": {"and": [
         {"!": [{"in": ["todo", {"var": "name"}]}]},
         {"!": [{"substr": [{"cat": [{"var": "domains.0.name"}, {"var": "name"}]}, -60]}]},
@@ -82,10 +82,28 @@
           ","]}},
         {"all": [{"var": "extension.qualityMetrics.rows"}, {"and": [
           {"isPropertySet": [{"var": ""}, "Table"]},
-          {"isPropertySet": [{"var": ""}, "What is checked"]},
-          {"isPropertySet": [{"var": ""}, "Dimension"]},
-          {"isPropertySet": [{"var": ""}, "Target"]}
+          {"isPropertySet": [{"var": ""}, "Test type"]},
+          {"isPropertySet": [{"var": ""}, "Description"]},
+          {"in": [{"var": "Test type"}, [
+            "tableColumnCountToBeBetween", "tableColumnCountToEqual", "tableColumnNameToExist",
+            "tableColumnToMatchSet", "tableCustomSQLQuery", "tableDiff",
+            "tableRowCountToBeBetween", "tableRowCountToEqual", "tableRowInsertedCountToBeBetween",
+            "columnValueMaxToBeBetween", "columnValueMeanToBeBetween", "columnValueMedianToBeBetween",
+            "columnValueMinToBeBetween", "columnValueStdDevToBeBetween", "columnValueLengthsToBeBetween",
+            "columnValuesMissingCount", "columnValuesSumToBeBetween", "columnValuesToBeAtExpectedLocation",
+            "columnValuesToBeBetween", "columnValuesToBeInSet", "columnValuesToBeNotInSet",
+            "columnValuesToBeNotNull", "columnValuesToBeUnique", "columnValuesToMatchRegex",
+            "columnValuesToNotMatchRegex"]]},
+          {"if": [{"==": [{"substr": [{"var": "Test type"}, 0, 6]}, "column"]},
+            {"isPropertySet": [{"var": ""}, "Column"]},
+            {"!": [{"isPropertySet": [{"var": ""}, "Column"]}]}]}
         ]}]},
+        {"!!": {"reduce": [{"var": "extension.qualityMetrics.rows"},
+          {"if": [
+            {"or": [{"!": [{"var": "current.Column"}]},
+              {"in": [{"cat": [{"var": "current.Table"}, ".", {"var": "current.Column"}]}, {"var": "accumulator"}]}]},
+            {"var": "accumulator"}, []]},
+          {"map": [{"var": "extension.goldColumns.rows"}, {"cat": [{"var": "Table"}, ".", {"var": "Column"}]}]}]}},
         {"!!": {"reduce": [{"var": "extension.goldColumns.rows"},
           {"if": [{"in": [{"var": "current.Table"}, {"var": "accumulator"}]}, {"var": "accumulator"}, []]},
           {"map": [{"var": "extension.goldTables.rows"}, {"var": "Table"}]}]}},

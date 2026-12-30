@@ -1,5 +1,5 @@
 {
-  "formatVersion": 1,
+  "formatVersion": 2,
   "requestId": "demo-network-cell-traffic",
   "decision": "new",
   "name": "cell_traffic",
@@ -129,44 +129,50 @@
     {
       "number": 1,
       "table": "cell_traffic_hourly",
-      "check": "Load between 0 and 100",
-      "dimension": "Accuracy",
-      "target": "No value outside"
+      "column": "load_pct",
+      "testType": "columnValuesToBeBetween",
+      "parameters": "minValue=0; maxValue=100",
+      "description": "Load between 0 and 100"
     },
     {
       "number": 2,
       "table": "cell_register",
-      "check": "Technology is 4G or 5G",
-      "dimension": "Validity",
-      "target": "Other rows are set aside"
+      "column": "technology",
+      "testType": "columnValuesToBeInSet",
+      "parameters": "allowedValues=4G,5G",
+      "description": "Technology is 4G or 5G. Other rows are set aside"
     },
     {
       "number": 3,
       "table": "cell_traffic_hourly",
-      "check": "Every reading belongs to a registered cell",
-      "dimension": "Consistency",
-      "target": "0 unknown"
+      "column": "",
+      "testType": "tableCustomSQLQuery",
+      "parameters": "",
+      "description": "Every reading belongs to a registered cell"
     },
     {
       "number": 4,
       "table": "cell_traffic_hourly",
-      "check": "One row per cell and hour",
-      "dimension": "Uniqueness",
-      "target": "0 duplicates"
+      "column": "",
+      "testType": "tableCustomSQLQuery",
+      "parameters": "",
+      "description": "One row per cell and hour"
     },
     {
       "number": 5,
       "table": "cell_traffic_hourly",
-      "check": "Every cell has 24 readings a day",
-      "dimension": "Completeness",
-      "target": "Warning otherwise"
+      "column": "",
+      "testType": "tableCustomSQLQuery",
+      "parameters": "",
+      "description": "Every cell has 24 readings a day. Warning otherwise"
     },
     {
       "number": 6,
       "table": "cell_traffic_hourly",
-      "check": "Latest reading is at most one day old",
-      "dimension": "Timeliness",
-      "target": "At most 1 day old"
+      "column": "",
+      "testType": "tableRowInsertedCountToBeBetween",
+      "parameters": "columnName=measured_at; rangeType=DAY; rangeInterval=1; min=1",
+      "description": "Latest reading is at most one day old"
     }
   ],
   "accessGroup": "grp_network_consumers"

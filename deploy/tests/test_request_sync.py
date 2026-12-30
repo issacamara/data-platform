@@ -40,8 +40,8 @@ def product(status="Approved", ident="req-1", **values):
         "goldTables": rows(["Table", "One row per"], ["churn_monthly", "region and month"]),
         "goldColumns": rows(["Table", "Column", "Meaning or calculation", "Classification"],
                             ["churn_monthly", "churn_rate", "Customers lost / customers at start", "Internal"]),
-        "qualityMetrics": rows(["Table", "What is checked", "Dimension", "Target"],
-                               ["churn_monthly", "Matches the report", "Accuracy", "Within 1%"]),
+        "qualityMetrics": rows(["Table", "Column", "Test type", "Parameters", "Description"],
+                               ["churn_monthly", "churn_rate", "columnValuesToBeBetween", "maxValue=1", "Matches the report"]),
         "accessGroup": "grp_retention",
         "readyForReview": ["Yes"],
     }
@@ -124,18 +124,57 @@ def unfenced(body):
 
 
 class RequestTest(unittest.TestCase):
+    def test_workflow_allows_the_same_test_types(self):
+        workflow = json.loads(SCRIPT.with_name("request-workflow.json").read_text(encoding="utf-8"))
+        rules, = [node["config"]["rules"] for node in workflow["nodes"] if node["name"] == "CheckContent"]
+        metrics, = [rule["all"][1] for rule in rules["and"]
+                    if rule.get("all", [{}])[0] == {"var": "extension.qualityMetrics.rows"}]
+        allowed, = [check["in"][1] for check in metrics["and"] if check.get("in", [None])[0] == {"var": "Test type"}]
+        self.assertEqual(allowed, list(SYNC["TEST_TYPES"]))
+
     def test_request_json_matches_the_design(self):
         self.assertEqual(SYNC["to_request"](product()), {
-            "formatVersion": 1, "requestId": "req-1", "decision": "new", "name": "churn_rate",
+            "formatVersion": 2, "requestId": "req-1", "decision": "new", "name": "churn_rate",
             "domain": "customer", "owners": ["data-product-owner"],
             "decisionSupported": "Where to spend the retention budget.",
             "consumers": "The retention team, every Monday.", "refreshFrequency": "monthly",
             "goldTables": [{"name": "churn_monthly", "oneRowPer": "region and month", "columns": [
                 {"name": "churn_rate", "meaning": "Customers lost / customers at start",
                  "classification": "internal"}]}],
-            "qualityMetrics": [{"number": 1, "table": "churn_monthly", "check": "Matches the report",
-                                "dimension": "Accuracy", "target": "Within 1%"}],
+            "qualityMetrics": [{"number": 1, "table": "churn_monthly", "column": "churn_rate",
+                                "testType": "columnValuesToBeBetween", "parameters": "maxValue=1",
+                                "description": "Matches the report"}],
             "accessGroup": "grp_retention"})
+
+    def test_bad_quality_metrics_are_refused(self):
+        columns = ["Table", "Column", "Test type", "Parameters", "Description"]
+        bad = {
+            "Test type": ["churn_monthly", "", "freshness", "", "d"],
+            "a column test without column": ["churn_monthly", "", "columnValuesToBeNotNull", "", "d"],
+            "a column of no table": ["churn_monthly", "other", "columnValuesToBeNotNull", "", "d"],
+            "a table test with a column": ["churn_monthly", "churn_rate", "tableCustomSQLQuery", "", "d"],
+            "Description": ["churn_monthly", "", "tableCustomSQLQuery", "", " "],
+        }
+        for what, row in bad.items():
+            with self.subTest(what), self.assertRaisesRegex(ValueError, "qualityMetrics"):
+                SYNC["to_request"](product(qualityMetrics=rows(columns, row)))
+
+    def test_a_column_of_another_table_is_refused(self):
+        value = product(
+            goldTables=rows(["Table", "One row per"], ["churn_monthly", "month"], ["usage", "day"]),
+            goldColumns=rows(["Table", "Column", "Meaning or calculation", "Classification"],
+                             ["churn_monthly", "churn_rate", "m", "Public"], ["usage", "minutes", "m", "Public"]),
+            qualityMetrics=rows(["Table", "Column", "Test type", "Description"],
+                                ["churn_monthly", "minutes", "columnValuesToBeNotNull", "d"],
+                                ["usage", "minutes", "columnValuesToBeNotNull", "d"]))
+        with self.assertRaisesRegex(ValueError, "qualityMetrics, Column"):
+            SYNC["to_request"](value)
+
+    def test_blank_cells_are_empty(self):
+        metrics = rows(["Table", "Column", "Test type", "Description"],
+                       ["churn_monthly", " ", "tableCustomSQLQuery", "d"])
+        metric = SYNC["to_request"](product(qualityMetrics=metrics))["qualityMetrics"][0]
+        self.assertEqual((metric["column"], metric["parameters"]), ("", ""))
 
     def test_existing_has_target_and_no_group(self):
         request = SYNC["to_request"](product("Archived", targetProduct={"id": "target-1", "name": "churn"}))
@@ -179,7 +218,9 @@ class RequestTest(unittest.TestCase):
     def test_every_tier_is_passed_on(self):
         columns = ["Table", "Column", "Meaning or calculation", "Classification"]
         tiers = ["Public", "Internal", "Confidential", "PII", "Restricted"]
-        asked = product(goldColumns=rows(columns, *(["churn_monthly", f"c{i}", "m", t] for i, t in enumerate(tiers))))
+        asked = product(goldColumns=rows(columns, *(["churn_monthly", f"c{i}", "m", t] for i, t in enumerate(tiers))),
+                        qualityMetrics=rows(["Table", "Test type", "Description"],
+                                            ["churn_monthly", "tableCustomSQLQuery", "d"]))
         table, = SYNC["to_request"](asked)["goldTables"]
         self.assertEqual([c["classification"] for c in table["columns"]],
                          ["public", "internal", "confidential", "pii", "restricted"])
@@ -202,7 +243,7 @@ class SyncTest(unittest.TestCase):
         self.assertIn((["label", "create", "data-request", "--force", "--repo",
                         "issacamara/dp-telecom-churn"], None), gh.calls)
         self.assertTrue(body.startswith("<!-- request:req-1 -->\n"))
-        for part in ("The retention team", "churn_monthly", "1. [ ]", "Left to engineers", '"formatVersion": 1'):
+        for part in ("The retention team", "churn_monthly", "1. [ ]", "Left to engineers", '"formatVersion": 2'):
             self.assertIn(part, body)
         self.assertEqual(om.writes, [("req-1", "requestIssue", ISSUE)])
 
@@ -325,7 +366,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(run(om, GH()), (0, ""))
 
     def test_text_is_inert(self):
-        metrics = rows(["Table", "What is checked", "Dimension", "Target"], ["churn_monthly", NASTY, NASTY, NASTY])
+        metrics = rows(["Table", "Column", "Test type", "Parameters", "Description"], ["churn_monthly", "churn_rate", "columnValuesToBeBetween", NASTY, NASTY])
         om, gh = OM(product("Archived", decisionSupported=NASTY, consumers=NASTY, qualityMetrics=metrics)), GH()
         failed, output = run(om, gh)
         self.assertEqual(failed, 0)
@@ -472,7 +513,7 @@ class RepoTest(unittest.TestCase):
     def test_no_request_text_reaches_a_command(self):
         columns = rows(["Table", "Column", "Meaning or calculation", "Classification"],
                        ["churn_monthly", "churn_rate", NASTY, "Internal"])
-        metrics = rows(["Table", "What is checked", "Dimension", "Target"], ["churn_monthly", NASTY, NASTY, NASTY])
+        metrics = rows(["Table", "Column", "Test type", "Parameters", "Description"], ["churn_monthly", "churn_rate", "columnValuesToBeBetween", NASTY, NASTY])
         value = product(decisionSupported=NASTY, consumers=NASTY, goldColumns=columns, qualityMetrics=metrics,
                         goldTables=rows(["Table", "One row per"], ["churn_monthly", NASTY]))
         value["owners"] = [{"type": "user", "name": NASTY}]
