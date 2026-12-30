@@ -20,7 +20,7 @@ OWNER_FIELDS = {
                               "Meaning or calculation": "Customers lost / customers at start",
                               "Classification": "Internal"}]},
     "qualityMetrics": {"columns": ["Table", "Column", "Test type", "Parameters", "Description"],
-                       "rows": [{"Table": "churn_monthly", "Test type": "tableCustomSQLQuery",
+                       "rows": [{"Table": "churn_monthly", "Test type": "custom",
                                  "Description": "One row per region and month"}]},
     "readyForReview": ["No"],
 }
@@ -123,6 +123,8 @@ INCOMPLETE = {
     "a column test without column": ready_fields(
         qualityMetrics=with_row("qualityMetrics", **{**COLUMN_TEST, "Column": ""})),
     "a table test with a column": ready_fields(qualityMetrics=with_row("qualityMetrics", Column="churn_rate")),
+    "a short column test without column": ready_fields(
+        qualityMetrics=with_row("qualityMetrics", **{"Test type": "uniqueness"})),
     "a column that is not listed": ready_fields(
         qualityMetrics=with_row("qualityMetrics", **{**COLUMN_TEST, "Column": "other"})),
     "a column of another gold table": ready_fields(
