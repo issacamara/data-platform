@@ -124,6 +124,14 @@ def unfenced(body):
 
 
 class RequestTest(unittest.TestCase):
+    def test_workflow_allows_the_same_test_types(self):
+        workflow = json.loads(SCRIPT.with_name("request-workflow.json").read_text(encoding="utf-8"))
+        rules, = [node["config"]["rules"] for node in workflow["nodes"] if node["name"] == "CheckContent"]
+        metrics, = [rule["all"][1] for rule in rules["and"]
+                    if rule.get("all", [{}])[0] == {"var": "extension.qualityMetrics.rows"}]
+        allowed, = [check["in"][1] for check in metrics["and"] if check.get("in", [None])[0] == {"var": "Test type"}]
+        self.assertEqual(allowed, list(SYNC["TEST_TYPES"]))
+
     def test_request_json_matches_the_design(self):
         self.assertEqual(SYNC["to_request"](product()), {
             "formatVersion": 2, "requestId": "req-1", "decision": "new", "name": "churn_rate",
