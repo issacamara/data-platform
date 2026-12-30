@@ -149,7 +149,7 @@
       "table": "topup_transactions",
       "column": "amount",
       "testType": "columnValuesToBeBetween",
-      "parameters": "minValue=0; maxValue=500",
+      "parameters": "minValue=0.01; maxValue=500",
       "description": "Amount above 0 and at most 500. Other rows are set aside"
     },
     {

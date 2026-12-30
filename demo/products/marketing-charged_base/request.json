@@ -28,7 +28,7 @@
   ],
   "qualityMetrics": [
     {"number": 1, "table": "charged_subscribers", "column": "", "testType": "tableCustomSQLQuery", "parameters": "", "description": "One row per subscriber and day"},
-    {"number": 2, "table": "charged_subscribers", "column": "region", "testType": "columnValuesToBeNotNull", "parameters": "", "description": "Region is one of the five. Other rows are set aside"},
+    {"number": 2, "table": "charged_subscribers", "column": "region", "testType": "columnValuesToBeInSet", "parameters": "allowedValues=NORTH,SOUTH,EAST,WEST,CENTRAL", "description": "Region is one of the five. Other rows are set aside"},
     {"number": 3, "table": "charged_subscribers", "column": "", "testType": "tableCustomSQLQuery", "parameters": "", "description": "Every charge belongs to a known subscriber"},
     {"number": 4, "table": "charged_base_by_region", "column": "", "testType": "tableCustomSQLQuery", "parameters": "", "description": "Regional counts add up to the subscriber rows"},
     {"number": 5, "table": "charged_base_by_region", "column": "charged_ratio", "testType": "columnValuesToBeBetween", "parameters": "minValue=0; maxValue=1", "description": "Charged ratio between 0 and 1"},

@@ -92,3 +92,19 @@ def test_spoil_empties_five_keys():
     rows = [{"id": str(i)} for i in range(7)]
     assert [r["id"] for r in spoil(rows, "id")] == [""] * 5 + ["5", "6"]
     assert rows[0]["id"] == "0"
+
+
+@pytest.mark.parametrize("name", PRODUCTS)
+def test_allowed_values_of_a_metric_are_those_of_the_contract(name):
+    """A metric that lists values asks for the same ones as the contract's rule."""
+    checked = {int(q["description"].split()[0][1:]): q["validValues"] for t in contract(name)["schema"]
+               for item in (t, *t["properties"]) for q in item.get("quality") or [] if "validValues" in q}
+    for metric in request(name)["qualityMetrics"]:
+        if metric["number"] in checked:
+            assert metric["testType"] == "columnValuesToBeInSet", metric
+            assert metric["parameters"] == "allowedValues=" + ",".join(checked[metric["number"]])
+
+
+def test_an_amount_above_zero_does_not_allow_zero():
+    amount, = [m for m in request("marketing-top_ups")["qualityMetrics"] if m["column"] == "amount"]
+    assert amount["parameters"] == "minValue=0.01; maxValue=500"

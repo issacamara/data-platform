@@ -125,6 +125,14 @@ INCOMPLETE = {
     "a table test with a column": ready_fields(qualityMetrics=with_row("qualityMetrics", Column="churn_rate")),
     "a column that is not listed": ready_fields(
         qualityMetrics=with_row("qualityMetrics", **{**COLUMN_TEST, "Column": "other"})),
+    "a column of another gold table": ready_fields(
+        goldTables=two_rows("goldTables"),
+        goldColumns={**OWNER_FIELDS["goldColumns"], "rows": OWNER_FIELDS["goldColumns"]["rows"] + [
+            {**OWNER_FIELDS["goldColumns"]["rows"][0], "Table": "usage_monthly", "Column": "minutes"}]},
+        qualityMetrics={**OWNER_FIELDS["qualityMetrics"], "rows": [
+            {**OWNER_FIELDS["qualityMetrics"]["rows"][0], **COLUMN_TEST, "Column": "minutes"},
+            {**OWNER_FIELDS["qualityMetrics"]["rows"][0], "Table": "usage_monthly"}]}),
+    "a table test with a column of spaces": ready_fields(qualityMetrics=with_row("qualityMetrics", Column=" ")),
     "a metric without description": ready_fields(qualityMetrics=with_row("qualityMetrics", Description="")),
     "a gold table without columns": ready_fields(
         goldTables=two_rows("goldTables"), qualityMetrics=two_rows("qualityMetrics")),
