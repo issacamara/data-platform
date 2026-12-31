@@ -31,6 +31,12 @@ TEST_TYPES = tuple("""
     columnValuesToBeAtExpectedLocation columnValuesToBeBetween columnValuesToBeInSet columnValuesToBeNotInSet
     columnValuesToBeNotNull columnValuesToBeUnique columnValuesToMatchRegex columnValuesToNotMatchRegex
 """.split())
+# What people may type instead; request-workflow.json lists these too.
+SHORT_NAMES = {
+    "uniqueness": "columnValuesToBeUnique", "not null": "columnValuesToBeNotNull",
+    "range": "columnValuesToBeBetween", "allowed values": "columnValuesToBeInSet",
+    "row count": "tableRowCountToBeBetween", "custom": "tableCustomSQLQuery",
+}
 # Copier and the kit's own tools run next to the GitHub key: no package published after this date.
 PACKAGES_BEFORE = "2026-12-13T00:00:00Z"
 IDENTIFIER = r"[a-z][a-z0-9_]{0,39}"
@@ -146,7 +152,8 @@ def optional(value):
 
 
 def quality_metric(number, row, tables):
-    kind = matching(row.get("Test type"), "|".join(TEST_TYPES), "qualityMetrics, Test type")
+    typed = row.get("Test type")
+    kind = matching(SHORT_NAMES.get(typed, typed), "|".join(TEST_TYPES), "qualityMetrics, Test type")
     column = optional(row.get("Column"))
     allowed = [c["name"] for c in tables[row["Table"]]["columns"]] if kind.startswith("column") else [""]
     if column not in allowed:

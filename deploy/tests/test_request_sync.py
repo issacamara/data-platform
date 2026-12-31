@@ -130,7 +130,22 @@ class RequestTest(unittest.TestCase):
         metrics, = [rule["all"][1] for rule in rules["and"]
                     if rule.get("all", [{}])[0] == {"var": "extension.qualityMetrics.rows"}]
         allowed, = [check["in"][1] for check in metrics["and"] if check.get("in", [None])[0] == {"var": "Test type"}]
-        self.assertEqual(allowed, list(SYNC["TEST_TYPES"]))
+        self.assertEqual(allowed, [*SYNC["TEST_TYPES"], *SYNC["SHORT_NAMES"]])
+        column_names, = [check["if"][0]["or"][1]["in"][1] for check in metrics["and"] if "if" in check]
+        self.assertEqual(column_names, [s for s, t in SYNC["SHORT_NAMES"].items() if t.startswith("column")])
+
+    def test_short_test_names_become_openmetadata_tests(self):
+        for short, column, kind in (
+                ("uniqueness", "churn_rate", "columnValuesToBeUnique"),
+                ("not null", "churn_rate", "columnValuesToBeNotNull"),
+                ("range", "churn_rate", "columnValuesToBeBetween"),
+                ("allowed values", "churn_rate", "columnValuesToBeInSet"),
+                ("row count", "", "tableRowCountToBeBetween"),
+                ("custom", "", "tableCustomSQLQuery")):
+            with self.subTest(short):
+                metrics = rows(["Table", "Column", "Test type", "Description"], ["churn_monthly", column, short, "d"])
+                metric = SYNC["to_request"](product(qualityMetrics=metrics))["qualityMetrics"][0]
+                self.assertEqual((metric["testType"], metric["column"]), (kind, column))
 
     def test_request_json_matches_the_design(self):
         self.assertEqual(SYNC["to_request"](product()), {
@@ -153,6 +168,8 @@ class RequestTest(unittest.TestCase):
             "a column test without column": ["churn_monthly", "", "columnValuesToBeNotNull", "", "d"],
             "a column of no table": ["churn_monthly", "other", "columnValuesToBeNotNull", "", "d"],
             "a table test with a column": ["churn_monthly", "churn_rate", "tableCustomSQLQuery", "", "d"],
+            "a short column test without column": ["churn_monthly", "", "uniqueness", "", "d"],
+            "a short table test with a column": ["churn_monthly", "churn_rate", "custom", "", "d"],
             "Description": ["churn_monthly", "", "tableCustomSQLQuery", "", " "],
         }
         for what, row in bad.items():
