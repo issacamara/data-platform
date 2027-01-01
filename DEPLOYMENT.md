@@ -319,7 +319,7 @@ The installer migrates a dedicated PostgreSQL database, starts OpenMetadata agai
 
 ### Notifications
 
-The install configures no email (SMTP) server and no alerts, so nobody is told when a data product is published. To change that, sign in as `om-admin`, set up SMTP in **Settings** (or use a Slack or Microsoft Teams webhook), then add an alert on data products and choose its recipients. Owners can be chosen as recipients. Members of a product's access group are not linked to it in OpenMetadata, so they must be named in the alert.
+The install configures no email (SMTP) server, so its alerts about [data requests](#data-requests) and published products reach nobody. To change that, sign in as `om-admin`, set up SMTP in **Settings** (or use a Slack or Microsoft Teams webhook), then add an alert on data products and choose its recipients. Owners can be chosen as recipients. Members of a product's access group are not linked to it in OpenMetadata, so they must be named in the alert.
 
 ### Data requests
 
@@ -329,16 +329,24 @@ Each gold column of a request is classified `Public`, `Internal`, `Confidential`
 
 `KIT_REF` in the script pins the commit of the data product kit that generates projects. It must be a commit with the `request_file` question and the `fill` choice of the `demo` workflow.
 
-1. Create a fine-grained personal access token on the account that owns the repos, with access to **all repositories**, because it must reach the ones it creates. Repository permissions: **Administration**, **Contents**, **Workflows**, **Issues**, **Environments** and **Variables** read and write, **Metadata** read.
+1. Create a fine-grained personal access token on the account that owns the repos, with access to **all repositories**, because it must reach the ones it creates. Repository permissions: **Administration**, **Contents**, **Workflows**, **Issues**, **Environments** and **Variables** read and write, **Actions** and **Metadata** read.
 2. Apply `infra/gcp/bootstrap`, which creates the empty secret `DEMO_REQUEST_GITHUB_TOKEN`. Only the bootstrap account can read it. Unlike the other secrets, [`remote.sh`](deploy/remote.sh) reads it just before installing the script, so no other step or command of the job receives it.
 3. Add the token as is, not as JSON, without showing it: `read -rs TOKEN; printf '%s' "$TOKEN" | gcloud secrets versions add DEMO_REQUEST_GITHUB_TOKEN --data-file=- --project "$PROJECT"; unset TOKEN`.
-4. Run **Demo platform → deploy**, or `bootstrap-demo.yml` with `install_requests=true` when OpenMetadata is already installed. Do the same after replacing the token.
+4. Run **Demo platform → deploy**, or `bootstrap-demo.yml` with `install_requests=true` when OpenMetadata is already installed. Do the same after replacing the token. When the form's fields changed too, use **deploy**: the script cannot save a field that the form does not have.
 
 This token can write to every repo of the account. On the VM it is in `/etc/data-requests`, readable by root only, so it is also in the snapshots of the boot disk. systemd hands it to the script, which runs as its own temporary user. To cut access, revoke the token on GitHub.
 
 Copier, which generates the project, gets no key but runs as the same system user as the script, so malicious code in it or in the kit could still read the keys. The kit's own `create_github_repo.sh`, inside the generated project, also runs with the GitHub key. This is accepted for the demo, with pinned versions. The remedy is to generate projects in a separate service that has no credentials.
 
 On the VM, `systemctl list-timers data-requests.timer` shows the next run and `sudo journalctl -u data-requests` what each run did. A run with a failed request ends as failed, and the next one tries again. The log names the field of a refused request. When the kit itself refuses one, its message can quote the request, so the log only names the file that holds it, `/var/cache/data-requests/kit-error-<request id>.txt`, which needs `sudo`. A request whose **Request issue** was filled in by hand is skipped, and the log says so: empty the field to go on.
+
+Within about 5 minutes of each step, the script writes in the request's **Workflow message** field what happened and who must do what: every mistake to correct, what the governor still has to set, a blocked or technical problem, or the link of the issue. People open the request to read it. The field never quotes the request nor a technical error, which stays in the log.
+
+The alert **Data request messages** also emails each of these updates to the request's owners and to `data-governor`. It sends nothing until a mail server is set in OpenMetadata (**Settings**, signed in as `om-admin`), which the demo leaves empty. Before setting one, change the email addresses of the accounts: the demo ones end in `@open-metadata.org`, which belongs to someone else, and would receive the emails.
+
+When a new version of an approved product is deployed, the same field says **Published**, once per version. The script looks for the last successful `ci` run on `main` of the product's repository: that run passes the three quality gates, publishes, then checks what arrived. Without the **Actions** read permission on the GitHub key, nothing is announced and the log says so. Scheduled refreshes are not announced, nor are the five products of `demo/products`, which have no repository. The alert **Data product published** emails it to the people who follow the product in OpenMetadata, under the same conditions as above.
+
+In OpenMetadata the workflow is shown as **OMEA DP Workflow**. Its internal name stays `DataRequestWorkflow`: another one would create a second workflow next to it, and both would act on each request.
 
 When a request is sent for review, the workflow checks that:
 
@@ -347,9 +355,9 @@ When a request is sent for review, the workflow checks that:
 - the area and product name have at most 59 characters together;
 - no table is listed twice, nor a column twice in one table.
 
-A request that fails does not reach the office, and a few minutes later the script sets **Ready for review** back to **No**. A **New product** decision also needs an access group of at most 64 letters, digits, `_`, `.` and `-` that starts with a letter; otherwise the office gets the task again.
+A request that fails does not reach the office, and a few minutes later the script sets **Ready for review** back to **No** and lists the mistakes in **Workflow message**. A **New product** decision also needs an access group of at most 64 letters, digits, `_`, `.` and `-` that starts with a letter; otherwise the office gets the task again.
 
-The content is not checked again after submission, so an edit during the review can still get a bad value approved. The script then refuses the request at every run. It reads the version the office decided on, so correcting the request changes nothing. An admin deletes it, which is permanent, and the requester files it again. Also delete its `kit-error` file, if any: the script only deletes it when the same request succeeds.
+The workflow does not check the content again after submission. If an edit during the review breaks the request, **Workflow message** says not to approve it, but nothing prevents it. The script then refuses the request at every run. It reads the version the office decided on, so correcting the request changes nothing. An admin deletes it, which is permanent, and the requester files it again. Also delete its `kit-error` file, if any: the script only deletes it when the same request succeeds.
 
 A name conflict means that `dp-<area>-<name>` exists and was not created for this request: the script leaves it alone. To pause, run `sudo systemctl disable --now data-requests.timer`; the next deploy turns it back on.
 

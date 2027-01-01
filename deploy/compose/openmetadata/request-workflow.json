@@ -1,6 +1,6 @@
 {
   "name": "DataRequestWorkflow",
-  "displayName": "Data request approval",
+  "displayName": "OMEA DP Workflow",
   "description": "Checks that a data request is complete, then asks the Data Governance Office to decide.",
   "config": {"storeStageStatus": true, "autoAssignOwners": false},
   "trigger": {

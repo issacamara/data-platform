@@ -65,7 +65,7 @@ class OM:
                         for p in products}
         self.target = {"id": "target-1", "name": "churn", "extension": {"repository": target_repository}}
         self.teams = {"DataGovernanceOffice": {"data-governor"}}
-        self.writes = []
+        self.writes, self.messages, self.patches = [], [], []
 
     def products(self):
         return copy.deepcopy(list(self.current.values()))
@@ -79,8 +79,15 @@ class OM:
     def members(self, team):
         return self.teams[team]
 
-    def set(self, ident, field, value):
-        self.writes.append((ident, field, value))
+    def set(self, ident, **values):
+        """Messages are kept apart from the other writes, and read back by the next run."""
+        self.patches.append(values)
+        for field, value in values.items():
+            if field == "workflowMessage":
+                self.messages.append(value)
+                self.current[ident].setdefault("extension", {})[field] = value
+            else:
+                self.writes.append((ident, field, value))
 
 
 class GH:
@@ -360,7 +367,7 @@ class SyncTest(unittest.TestCase):
                 om = OM(listed)
                 om.product = lambda ident, fresh=fresh: fresh
                 self.assertEqual(run(om, GH()), (0, ""))
-                self.assertEqual(om.writes, [])
+                self.assertEqual((om.writes, om.messages), ([], []))
 
     def test_nothing_to_do(self):
         for value in (product("In Review"), product(readyForReview=["No"]),
@@ -403,6 +410,238 @@ class SyncTest(unittest.TestCase):
 
         self.assertEqual(run(om, down)[0], 1)
         self.assertEqual(om.writes, [])
+
+
+LIVE = runpy.run_path(str(Path(__file__).with_name("request-flow.py")))
+
+
+class MessageTest(unittest.TestCase):
+    def draft(self, status="Draft", **values):
+        return {**product(status, **values), "updatedAt": int((NOW - timedelta(minutes=3)).timestamp() * 1000)}
+
+    def message(self, om, gh=None, create_repo=no_repo):
+        run(om, gh or GH(), create_repo)
+        message, = om.messages
+        return message
+
+    def test_the_form_has_the_field_and_the_workflow_its_name(self):
+        seed = SCRIPT.with_name("seed-requests.py").read_text(encoding="utf-8")
+        self.assertIn('("workflowMessage", "Workflow message", "markdown", None,', seed)
+        workflow = json.loads(SCRIPT.with_name("request-workflow.json").read_text(encoding="utf-8"))
+        # The internal name is the workflow's identity: another one would leave two workflows running.
+        self.assertEqual((workflow["name"], workflow["displayName"]), ("DataRequestWorkflow", "OMEA DP Workflow"))
+
+    def test_a_valid_request_has_no_problem(self):
+        self.assertEqual(SYNC["problems"](product()), [])
+
+    def test_everything_the_workflow_refuses_is_explained(self):
+        for what, fields in LIVE["INCOMPLETE"].items():
+            with self.subTest(what):
+                found = SYNC["problems"]({**product("Draft"), "extension": fields})
+                self.assertEqual(bool(found), what != "ready is No", found)
+        for change in ({"name": "todo_x"}, {"name": "Churn Rate"}, {"name": "a" * 41}, {"owners": []}, {"domains": []},
+                       {"domains": [{"name": "Demo Area"}]}, {"name": "a" * 40, "domains": [{"name": "a" * 20}]}):
+            with self.subTest(change):
+                self.assertTrue(SYNC["problems"]({**product("Draft"), **change}))
+        for field in ("decisionSupported", "consumers", "refreshFrequency", "goldTables", "goldColumns", "qualityMetrics"):
+            with self.subTest(field):
+                self.assertTrue(SYNC["problems"](product("Draft", **{field: None})))
+
+    def test_a_mistyped_test_is_explained_with_the_reset(self):
+        metrics = rows(["Table", "Column", "Test type", "Description"],
+                       ["churn_monthly", "churn_rate", "range", "d"], ["churn_monthly", "churn_rate", "uniquness", "d"])
+        om = OM(self.draft(qualityMetrics=metrics))
+        message = self.message(om)
+        self.assertIn("Not submitted", message)
+        self.assertIn("Quality metrics, row 2: unknown Test type", message)
+        self.assertIn("uniqueness, not null, range, allowed values, row count, custom", message)
+        # One save: a message saved while ready is still Yes would start the workflow again.
+        self.assertEqual(om.patches, [{"readyForReview": ["No"], "workflowMessage": message}])
+
+    def test_every_problem_is_listed(self):
+        message = self.message(OM({**self.draft(consumers=" ", refreshFrequency=None), "owners": []}))
+        for field in ("Users", "Refresh frequency", "Owners"):
+            self.assertIn(f"- {field}", message)
+
+    def test_sent_back(self):
+        self.assertIn("Sent back by the Data Governance Office", self.message(OM(self.draft("Rejected"))))
+
+    def test_the_governor_is_told_what_to_set(self):
+        for group, asked in ((None, True), ("Retention team", True), ("g" * 65, True), ("grp_retention", False)):
+            with self.subTest(group):
+                message = self.message(OM(product("In Review", accessGroup=group)))
+                self.assertIn("In review", message)
+                self.assertEqual("Access group" in message, asked)
+        message = self.message(OM(product("In Review", accessGroup=None, targetProduct={"id": "target-1"})))
+        self.assertNotIn("Target product", message)
+
+    def test_an_edit_that_breaks_a_request_in_review_is_reported(self):
+        message = self.message(OM(product("In Review", consumers=" ")))
+        self.assertIn("Do not approve", message)
+        self.assertIn("- Users", message)
+
+    def test_an_approved_request_with_a_bad_value(self):
+        message = self.message(OM(product(consumers=" ")))
+        self.assertIn("- Users", message)
+        self.assertIn("administrator", message)
+
+    def test_an_invalid_access_group_that_was_approved(self):
+        self.assertIn("accessGroup", self.message(OM(product(accessGroup="x;y"))))
+
+    def test_target_without_repository(self):
+        message = self.message(OM(product("Archived"), target_repository=None))
+        self.assertIn("repository of the target product", message)
+        self.assertIn("administrator", message)
+
+    def test_not_decided_by_the_office(self):
+        om = OM({**product(), "updatedBy": "data-citizen"})
+        message = self.message(om)
+        self.assertIn("not decided by the Data Governance Office", message)
+        self.assertEqual(om.patches, [{"readyForReview": ["No"], "workflowMessage": message}])
+
+    def test_technical_problem_hides_its_details_and_is_said_once(self):
+        def down(args, stdin=None):
+            raise SYNC["CommandFailed"](f"gh failed {NASTY}", errors=NASTY)
+
+        om = OM(product("Archived"))
+        run(om, down)
+        message = self.message(om, down)  # a second run adds nothing
+        self.assertIn("Technical problem", message)
+        self.assertIn("req-1", message)
+        self.assertNotIn("someone", message)
+        self.assertNotIn("gh", message.split())
+
+    def test_success_replaces_the_problem_in_the_save_of_the_link(self):
+        om = OM(product("Archived", workflowMessage="Technical problem"))
+        message = self.message(om)
+        self.assertIn(ISSUE, message)
+        self.assertEqual(om.patches, [{"requestIssue": ISSUE, "workflowMessage": message}])
+
+    def test_issue_filled_in_by_hand(self):
+        self.assertIn("Request issue", self.message(OM(product(requestIssue="https://example.org/mine"))))
+
+    def test_messages_never_quote_the_request(self):
+        bad = self.draft(decisionSupported=NASTY, goldTables=rows(["Table", "One row per"], [NASTY, NASTY]))
+        self.assertNotIn("someone", self.message(OM({**bad, "name": NASTY})))
+
+    def test_a_message_that_cannot_be_saved_does_not_block_the_others(self):
+        om = OM(product("Archived", consumers=" "), product("Archived", ident="req-2"))
+        save = om.set
+
+        def refuse(ident, **values):
+            if ident == "req-1":
+                raise urllib.error.HTTPError("url", 400, "bad", {}, None)
+            save(ident, **values)
+
+        om.set = refuse
+        self.assertEqual(run(om, GH())[0], 1)
+        self.assertEqual(om.writes, [("req-2", "requestIssue", ISSUE)])
+
+
+class AlertTest(unittest.TestCase):
+    def test_messages_are_mailed_by_openmetadata_to_owner_and_governor(self):
+        sent = []
+
+        def urlopen(request, timeout):
+            if request.full_url.endswith("/events/subscriptions"):
+                sent.append(json.loads(request.data))
+            return Answer({"id": "some-id", "extension": {"repository": "set"}})
+
+        seed = SCRIPT.with_name("seed-requests.py")
+        with mock.patch("urllib.request.urlopen", urlopen), mock.patch.dict(os.environ, {"OM_TOKEN": "t"}), \
+                contextlib.ExitStack() as stack:
+            stack.callback(os.chdir, os.getcwd())
+            os.chdir(seed.parent)
+            runpy.run_path(str(seed))
+        alert, published = sent
+        # Only what the script writes: an owner saves a draft many times.
+        self.assertEqual(alert["input"]["filters"][0]["arguments"][0]["input"],
+                         [SYNC["BOT"], SYNC["ANNOUNCER"]])
+        self.assertEqual(alert["resources"], ["dataProduct"])
+        self.assertEqual([(to["type"], to["category"]) for to in alert["destinations"]],
+                         [("Email", "Owners"), ("Email", "Users")])
+        self.assertEqual(alert["destinations"][1]["config"]["receivers"], ["data-governor"])
+        # Followers hear about publications only, not about the review.
+        self.assertEqual(published["input"]["filters"][0]["arguments"][0]["input"], [SYNC["ANNOUNCER"]])
+        self.assertEqual([(to["type"], to["category"]) for to in published["destinations"]], [("Email", "Followers")])
+
+
+class PublishedTest(unittest.TestCase):
+    run_url = "https://github.com/issacamara/dp-telecom-churn/actions/runs/42"
+
+    def runs(self, *events, error=None):
+        """GitHub with these successful runs, newest first; the first is run 42."""
+        def gh(args, stdin=None):
+            self.asked.append(args[-1])
+            if error:
+                raise error
+            return json.dumps({"workflow_runs": [
+                {"event": event, "updated_at": "2027-01-01T09:30:00Z",
+                 "html_url": self.run_url if number == 0 else f"{self.run_url}{number}"}
+                for number, event in enumerate(events)]})
+        self.asked = []
+        return gh
+
+    def published(self, gh, om=None, status="Approved", **values):
+        value = {**product(status, requestIssue=ISSUE, **values), "updatedBy": "request-sync"}
+        if not om:
+            om = OM(value)
+            om.history["req-1"][1] = product()  # the script set the issue after the decision
+        announcer, output = OM(), io.StringIO()
+        announcer.current = om.current
+        with contextlib.redirect_stdout(output):
+            failed = SYNC["sync"](om, gh, NOW, no_repo, announcer)
+        self.assertEqual((om.patches, announcer.writes), ([], []))
+        return failed, output.getvalue(), announcer.messages, om
+
+    def test_a_successful_deployment_is_announced_once(self):
+        gh = self.runs("push")
+        failed, _, messages, om = self.published(gh)
+        self.assertEqual(failed, 0)
+        message, = messages
+        for part in ("Published", "2027-01-01", "quality gates", self.run_url):
+            self.assertIn(part, message)
+        self.assertIn("repos/issacamara/dp-telecom-churn/actions/workflows/ci.yml/runs?branch=main&status=success", self.asked[0])
+        self.assertEqual(self.published(gh, om)[2], [])
+
+    def test_a_new_version_is_announced(self):
+        self.assertEqual(len(self.published(self.runs("push"), workflowMessage=f"**Published.** {self.run_url}0)")[2]), 1)
+
+    def test_a_deployment_started_by_hand_counts(self):
+        self.assertEqual(len(self.published(self.runs("workflow_dispatch"))[2]), 1)
+
+    def test_a_pull_request_deploys_nothing(self):
+        self.assertEqual(self.published(self.runs("pull_request"))[2], [])
+        message, = self.published(self.runs("pull_request", "push"))[2]
+        self.assertIn(f"{self.run_url}1)", message)
+
+    def test_nothing_deployed_yet(self):
+        self.assertEqual(self.published(self.runs())[:3], (0, "", []))
+
+    def test_a_request_added_to_another_product_is_not_announced(self):
+        self.published(self.runs("push"), status="Archived")
+        self.assertEqual(self.asked, [])
+
+    def test_an_issue_filled_in_by_hand_is_not_trusted(self):
+        om = OM({**product(requestIssue=ISSUE), "updatedBy": "data-product-owner"})
+        om.history["req-1"][1] = product()
+        announcer = OM()
+        with contextlib.redirect_stdout(io.StringIO()):
+            SYNC["sync"](om, self.runs("push"), NOW, no_repo, announcer)
+        self.assertEqual((self.asked, announcer.messages), ([], []))
+
+    def test_the_key_may_not_read_actions(self):
+        failed, output, messages, _ = self.published(self.runs(error=SYNC["CommandFailed"]("gh api failed", 403)))
+        self.assertEqual((failed, messages), (0, []))
+        self.assertIn("Actions", output)
+
+    def test_a_deleted_repository_publishes_nothing(self):
+        self.assertEqual(self.published(self.runs(error=SYNC["CommandFailed"]("gh api failed", 404)))[:3], (0, "", []))
+
+    def test_github_down_keeps_the_last_message(self):
+        failed, output, messages, _ = self.published(self.runs(error=SYNC["CommandFailed"]("gh api failed", 500)))
+        self.assertEqual((failed, messages), (1, []))
+        self.assertIn("req-1", output)
 
 
 class Hub:
@@ -657,11 +896,16 @@ class ClientTest(unittest.TestCase):
             self.assertEqual([p["id"] for p in om.products()], ["a", "b"])
             self.assertEqual(om.versions("a"), [{"version": 0.2}])
             self.assertEqual(om.members("DataGovernanceOffice"), {"data-governor"})
-            om.set("a", "readyForReview", ["No"])
+            om.set("a", readyForReview=["No"], workflowMessage="Why")
+            om.product("a")
         self.assertIn("after=x%3D", sent[1][1])
+        # OpenMetadata leaves these out unless asked, and the messages would call them missing.
+        self.assertIn("fields=extension,owners,domains", sent[0][1])
+        self.assertIn("fields=extension,owners,domains", sent.pop()[1])
         method, path, body = sent[-1]
         self.assertEqual((method, path, json.loads(body)), (
-            "PATCH", "dataProducts/a", [{"op": "add", "path": "/extension/readyForReview", "value": ["No"]}]))
+            "PATCH", "dataProducts/a", [{"op": "add", "path": "/extension/readyForReview", "value": ["No"]},
+                                        {"op": "add", "path": "/extension/workflowMessage", "value": "Why"}]))
 
     def test_openmetadata_down(self):
         output = io.StringIO()
