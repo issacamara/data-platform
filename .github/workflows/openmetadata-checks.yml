@@ -95,6 +95,8 @@ jobs:
           sudo rm "$override/tools.conf"
           sudo systemctl daemon-reload
           exit "$result"
+      - name: Publish a run's quality results and refresh times
+        run: python3 deploy/tests/publish-run-check.py
       - name: Check the data request form
         run: python3 deploy/tests/request-flow.py form
       - name: Record the owner of a demo product, twice

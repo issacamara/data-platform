@@ -71,6 +71,12 @@
               done
               case "$3" in setup|bronze|silver|gold|dq) ;; *) echo "rejected layer" >&2; exit 2 ;; esac
               exec timeout 3600s docker compose exec -T spark /opt/spark/bin/spark-submit /opt/spark/jobs/run_product.py "$@" </dev/null ;;
+            publish-run)
+              shift
+              [ "$#" -eq 2 ] || { echo "usage: publish-run results|refresh PRODUCT" >&2; exit 2; }
+              case "$1" in results|refresh) ;; *) echo "rejected argument" >&2; exit 2 ;; esac
+              case "$2" in ''|.*|*[!a-z0-9._-]*) echo "rejected argument" >&2; exit 2 ;; esac
+              exec timeout 280s docker compose exec -T spark /opt/spark/bin/spark-submit /opt/spark/jobs/publish_run.py "$@" </dev/null ;;
             *) echo "unknown job" >&2; exit 2 ;;
           esac
         dest: /usr/local/sbin/airflow-spark-check
@@ -86,7 +92,7 @@
           case "$SSH_ORIGINAL_COMMAND" in
             spark-version) exec sudo -n /usr/local/sbin/airflow-spark-check version ;;
             smoke_iceberg) exec sudo -n /usr/local/sbin/airflow-spark-check smoke_iceberg ;;
-            "product-job "*)
+            "product-job "*|"publish-run "*)
               set -f  # split on spaces only, never expand globs from client text
               # shellcheck disable=SC2086
               set -- $SSH_ORIGINAL_COMMAND
@@ -101,7 +107,7 @@
     - name: Let the task user run only the wrapper jobs as root
       ansible.builtin.copy:
         content: |
-          airflow-task ALL=(root) NOPASSWD: /usr/local/sbin/airflow-spark-check version, /usr/local/sbin/airflow-spark-check smoke_iceberg, /usr/local/sbin/airflow-spark-check product-job *
+          airflow-task ALL=(root) NOPASSWD: /usr/local/sbin/airflow-spark-check version, /usr/local/sbin/airflow-spark-check smoke_iceberg, /usr/local/sbin/airflow-spark-check product-job *, /usr/local/sbin/airflow-spark-check publish-run *
         dest: /etc/sudoers.d/airflow-task
         owner: root
         group: root

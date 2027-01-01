@@ -47,6 +47,14 @@ def build(product):
             if previous:
                 previous >> task
             previous = task
+        # Results also after a failed gate. The refresh times only after success, and last: Airflow takes the run's state
+        # from its last task, and one that always runs would turn a failed run green. Exit code 99 skips: see publish_run.py.
+        results, refresh = (
+            SSHOperator(task_id=f"catalog.{what}", ssh_conn_id="spark_ssh", command=f"publish-run {what} {product['id']}",
+                        cmd_timeout=300, skip_on_exit_code=99, **options)
+            for what, options in (("results", {"trigger_rule": "all_done"}), ("refresh", {})))
+        previous >> results >> refresh
+        previous >> refresh
     return dag
 
 
