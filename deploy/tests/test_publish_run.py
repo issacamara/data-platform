@@ -89,6 +89,70 @@ class RefreshTest(unittest.TestCase):
         self.assertEqual(om.writes, [])
 
 
+class ContractTest(unittest.TestCase):
+    def check(self, statuses=("Success", "Success"), expected=2, contract=True, **answer):
+        """Validate the contract of the gold table: its tests have these statuses, and `answer` is OpenMetadata's own verdict."""
+        answer = {"id": "r1", "timestamp": 1, "contractExecutionStatus": "Aborted", "result": "Failed to trigger DQ validation",
+                  "slaValidation": {"refreshFrequencyMet": True, "latencyMet": True}, **answer}
+        sent = []
+
+        def om(method, path, body=None):
+            if method == "PUT":
+                sent.append((path, body))
+            elif method == "POST":
+                self.assertEqual((path, body), ("dataContracts/c1/validate", None))
+                return dict(answer)
+            elif path.startswith("tables/name/"):
+                return {"id": "t1"}
+            elif path.startswith("dataContracts/entity?"):
+                self.assertIn("entityId=t1", path)
+                return {"id": "c1", "qualityExpectations": [{"id": f"case{n}"} for n in range(expected)]} if contract else None
+            else:
+                return {"data": [{"id": f"case{n}", "name": "x", **({"testCaseResult": {"testCaseStatus": status}} if status else {})}
+                                 for n, status in enumerate(statuses)] + [{"id": "other", "name": "y"}]}
+
+        _, output = quiet(RUN["contracts"], om, [row(), row(layer="silver")])
+        return sent, output
+
+    def test_a_contract_that_is_kept(self):
+        ((path, body),), _ = self.check()
+        self.assertEqual(path, "dataContracts/c1/results")
+        self.assertEqual((body["id"], body["contractExecutionStatus"]), ("r1", "Success"))  # the same result, completed
+        self.assertEqual(body["qualityValidation"], {"total": 2, "passed": 2, "failed": 0, "qualityScore": 100.0})
+        self.assertNotIn("trigger", body["result"])
+
+    def test_a_warning_shows_but_does_not_fail_it(self):
+        # Every gate passed before this runs, so a test that failed is one that does not stop a run.
+        ((_, body),), _ = self.check(("Success", "Failed"))
+        self.assertEqual(body["contractExecutionStatus"], "Success")
+        self.assertIn("1 of 2 quality tests passed", body["result"])
+        self.assertIn("warning", body["result"])
+        self.assertEqual(body["qualityValidation"], {"total": 2, "passed": 1, "failed": 1, "qualityScore": 50.0})
+
+    def test_what_openmetadata_finds_fails_it(self):
+        for answer in ({"slaValidation": {"latencyMet": False}}, {"schemaValidation": {"failed": 1}}, {"semanticsValidation": {"failed": 2}}):
+            ((_, body),), _ = self.check(**answer)
+            self.assertEqual(body["contractExecutionStatus"], "Failed", answer)
+
+    def test_an_sla_that_was_not_evaluated_does_not_fail_it(self):
+        ((_, body),), _ = self.check(slaValidation={"message": "Not evaluated"})
+        self.assertEqual(body["contractExecutionStatus"], "Success")
+
+    def test_a_test_without_result_proves_nothing(self):
+        self.assertEqual(self.check(("Success", "Aborted"))[0][0][1]["contractExecutionStatus"], "Aborted")
+        ((_, body),), _ = self.check(("Success", None))
+        self.assertEqual(body["contractExecutionStatus"], "Aborted")
+        self.assertIn("1 of 2", body["result"])
+
+    def test_openmetadata_decides_when_it_can(self):
+        # Without tests its verdict is complete; while Running, a test runner of its own will complete it.
+        self.assertEqual(self.check(expected=0, contractExecutionStatus="Success")[0], [])
+        self.assertEqual(self.check(contractExecutionStatus="Running")[0], [])
+
+    def test_a_table_without_contract(self):
+        self.assertEqual(self.check(contract=False)[0], [])
+
+
 class MainTest(unittest.TestCase):
     def run_main(self, *args, rows=(), login=None):
         spark = mock.MagicMock()
@@ -103,6 +167,13 @@ class MainTest(unittest.TestCase):
         (code, output), spark = self.run_main("results", "sales-orders", rows=[row()])
         self.assertEqual(code, 0)
         self.assertIn("'sales-orders'", spark.sql.call_args[0][0])
+
+    def test_contracts_are_checked_after_the_refresh_times(self):
+        done = []
+        steps = {name: (lambda *_, name=name: done.append(name)) for name in ("refresh", "contracts")}
+        with mock.patch.dict(RUN["main"].__globals__, steps):
+            self.run_main("refresh", "sales-orders", rows=[row()])
+        self.assertEqual(done, ["refresh", "contracts"])
 
     def test_openmetadata_down_skips_the_task(self):
         (code, output), _ = self.run_main("results", "sales-orders", rows=[row()],

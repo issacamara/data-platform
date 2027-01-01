@@ -72,6 +72,12 @@ governor = assign("data-governor", builtin("DataSteward"), governance)
 api("PUT", "teams", {"name": "DataGovernanceOffice", "displayName": "Data Governance Office",
                      "teamType": "Group", "isJoinable": False, "users": [governor]})
 
+# Every night OpenMetadata would check the data contracts again. It has no test runner here, so it would replace the result
+# that each pipeline run sends (publish_run.py) with Aborted. Not deleted: a restart would schedule it again.
+app = api("GET", "apps/name/DataContractValidationApplication")
+api("PATCH", f"apps/{app['id']}", [{"op": "add", "path": "/appSchedule", "value": {"scheduleTimeline": "None"}}],
+    "application/json-patch+json")
+
 # The bot the data product repos publish with. It may write all metadata, but no account: every product repo reads
 # its token, which must not be a way to make or change users and bots.
 BOT = "dp-publisher-bot"

@@ -1,7 +1,9 @@
 """publish_run.py against a running OpenMetadata: results and refresh times arrive once, and nothing else changes."""
+import json
 import os
 import runpy
 import sys
+import time
 import types
 import urllib.parse
 from pathlib import Path
@@ -61,4 +63,43 @@ for written, expected in ((now, now), (now + 5000, now + 5000), (now, now + 5000
     table = api("GET", path)
     assert table["lifeCycle"]["updated"]["timestamp"] == expected, table["lifeCycle"]
 assert table["version"] == version, "a refresh time made a new version of the table"
+
+# The installation ran twice and the server restarted: the nightly check that would replace our results stays off.
+schedule = api("GET", "apps/name/DataContractValidationApplication")["appSchedule"]
+assert schedule["scheduleTimeline"] == "None" and not schedule.get("cronExpression"), schedule
+
+# The contract, as the kit creates it. Its table was "refreshed" in 2023: the SLA is missed, whatever the tests say.
+def contract(sla):
+    table = api("GET", f"tables/name/{TABLE}")
+    cases = [api("GET", f"dataQuality/testCases/name/{urllib.parse.quote(f'{TABLE}.{case}', safe='')}")
+             for case in ("id.orders_id_not_null", "orders_rows")]
+    api("PUT", "dataContracts", {
+        "name": "runcheck_orders", "entity": {"id": table["id"], "type": "table"}, "entityStatus": "Approved",
+        "schema": [{"name": "id", "dataType": "INT"}], "sla": sla,
+        "qualityExpectations": [{"id": case["id"], "type": "testCase"} for case in cases]})
+
+
+def verdict():
+    found = api("GET", "dataContracts/name/runcheck_orders?fields=latestResult")
+    full = api("GET", f"dataContracts/{found['id']}/results/latest")
+    assert full["contractExecutionStatus"] == found["latestResult"]["status"], (found["latestResult"], full)
+    print("contract:", json.dumps(full))
+    return full
+
+
+daily = {"refreshFrequency": {"interval": 1, "unit": "day"}, "maxLatency": {"value": 1, "unit": "day"}}
+contract(daily)
+run["contracts"](api, rows)
+missed = verdict()
+assert missed["contractExecutionStatus"] == "Failed" and missed["qualityValidation"]["failed"] == 0, missed
+run["refresh"](api, rows, lambda *_: int(time.time() * 1000) - 60_000)
+run["contracts"](api, rows)
+kept = verdict()
+assert kept["contractExecutionStatus"] == "Success", kept
+assert kept["slaValidation"]["refreshFrequencyMet"] and kept["slaValidation"]["latencyMet"], kept
+assert kept["qualityValidation"]["total"] == 2, kept
+run["results"](api, [row("orders.rows", now + 2000, "Failed")])
+run["contracts"](api, rows)
+warned = verdict()
+assert warned["contractExecutionStatus"] == "Success" and warned["qualityValidation"]["failed"] == 1, warned
 print("publish-run: ok")
