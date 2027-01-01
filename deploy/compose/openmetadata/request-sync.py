@@ -14,9 +14,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 API = "http://127.0.0.1:8585/api/v1"
+FIELDS = "extension,owners,domains"  # OpenMetadata leaves these out unless asked
 OWNER = "issacamara"
 OFFICE = "DataGovernanceOffice"
 BOT = "request-sync"
+ANNOUNCER = "publish-announcer"  # says that a product is published; an alert of its own follows this account
 LABEL = "data-request"
 KIT = f"{OWNER}/data-product-kit"
 # The commit of the kit that generates projects. It must have the request_file question.
@@ -47,13 +49,24 @@ class NotDecided(ValueError):
     """The request's final status was not set by the office."""
 
 
+class Refused(ValueError):
+    """The approved request has bad values, each explained in `problems`."""
+
+    def __init__(self, message, problems):
+        super().__init__(message)
+        self.problems = problems
+
+
 class OpenMetadata:
+    def __init__(self, token="OM_TOKEN"):
+        self.token = token
+
     def api(self, method, path, body=None, content="application/json"):
         request = urllib.request.Request(
             f"{API}/{path}",
             data=None if body is None else json.dumps(body).encode(),
             method=method,
-            headers={"Authorization": f"Bearer {os.environ['OM_TOKEN']}", "Content-Type": content},
+            headers={"Authorization": f"Bearer {os.environ[self.token]}", "Content-Type": content},
         )
         with urllib.request.urlopen(request, timeout=30) as response:
             return json.load(response)
@@ -61,14 +74,14 @@ class OpenMetadata:
     def products(self):
         found, after = [], ""
         while after is not None:
-            page = self.api("GET", f"dataProducts?fields=extension&limit=100{after}")
+            page = self.api("GET", f"dataProducts?fields={FIELDS}&limit=100{after}")
             found += page["data"]
             cursor = page["paging"].get("after")
             after = f"&after={urllib.parse.quote(cursor, safe='')}" if cursor else None
         return found
 
     def product(self, ident):
-        return self.api("GET", f"dataProducts/{urllib.parse.quote(ident, safe='')}?fields=extension")
+        return self.api("GET", f"dataProducts/{urllib.parse.quote(ident, safe='')}?fields={FIELDS}")
 
     def versions(self, ident):
         """Newest first; the server sends each version as text."""
@@ -78,8 +91,10 @@ class OpenMetadata:
         found = self.api("GET", f"teams/name/{urllib.parse.quote(team, safe='')}?fields=users")
         return {user["name"] for user in found.get("users") or []}
 
-    def set(self, ident, field, value):
-        self.api("PATCH", f"dataProducts/{ident}", [{"op": "add", "path": f"/extension/{field}", "value": value}],
+    def set(self, ident, **values):
+        """Save custom fields of a product, all in one version."""
+        self.api("PATCH", f"dataProducts/{ident}",
+                 [{"op": "add", "path": f"/extension/{field}", "value": value} for field, value in values.items()],
                  "application/json-patch+json")
 
 
@@ -220,6 +235,122 @@ def to_request(product):
     return request
 
 
+def problems(product):
+    """Everything to correct in a request, for the people who fill in the form. Never quotes it: others read it too."""
+    extension, found = product.get("extension") or {}, []
+
+    def check(good, problem):
+        if not good:
+            found.append(problem)
+
+    def named(value, what, todo=True):
+        good = isinstance(value, str) and re.fullmatch(IDENTIFIER, value) and not (todo and "todo" in value)
+        check(good, f"{what}: use at most 40 lowercase letters, digits and _, starting with a letter"
+                    + (", without the word todo." if todo else "."))
+
+    def filled(value):
+        return isinstance(value, str) and value.strip()
+
+    def numbered(field, label):
+        listed = (extension.get(field) or {}).get("rows") or []
+        check(listed, f"{label}: add at least one row.")
+        return [(f"{label}, row {number}", row) for number, row in enumerate(listed, 1)]
+
+    name = product.get("name") or ""
+    domain = next((d.get("name") for d in product.get("domains") or []), None) or ""
+    named(name, "Name")
+    named(domain, "Domain", todo=False)
+    check(len(domain) + len(name) <= 59, "Name and domain: use at most 59 characters together.")
+    check(product.get("owners"), "Owners: add at least one.")
+    check(filled(extension.get("decisionSupported")), "Decision it supports: missing.")
+    check(filled(extension.get("consumers")), "Users: missing.")
+    check(chosen(extension, "refreshFrequency") in ("Daily", "Weekly", "Monthly"),
+          "Refresh frequency: choose Daily, Weekly or Monthly.")
+
+    tables, columns = numbered("goldTables", "Gold tables"), numbered("goldColumns", "Gold columns")
+    metrics = numbered("qualityMetrics", "Quality metrics")
+    known, listed = [row.get("Table") for _, row in tables], [(row.get("Table"), row.get("Column")) for _, row in columns]
+    for number, (where, row) in enumerate(tables):
+        table = row.get("Table")
+        named(table, f"{where}, Table")
+        check(table not in known[:number], f"{where}: this table is already listed.")
+        check(filled(row.get("One row per")), f"{where}, One row per: missing.")
+        check(table in [t for t, _ in listed], f"{where}: add at least one row for this table in Gold columns.")
+        check(table in [m.get("Table") for _, m in metrics],
+              f"{where}: add at least one row for this table in Quality metrics.")
+    for number, (where, row) in enumerate(columns):
+        named(row.get("Column"), f"{where}, Column")
+        check(row.get("Table") in known, f"{where}, Table: not one of the Gold tables.")
+        check(listed[number] not in listed[:number], f"{where}: this column is already listed for this table.")
+        check(filled(row.get("Meaning or calculation")), f"{where}, Meaning or calculation: missing.")
+        check(row.get("Classification") in ("Public", "Internal", "Confidential", "PII", "Restricted"),
+              f"{where}, Classification: use Public, Internal, Confidential, PII or Restricted, written exactly so.")
+    for where, row in metrics:
+        table, column, typed = row.get("Table"), row.get("Column"), row.get("Test type")
+        kind = SHORT_NAMES.get(typed, typed)
+        check(table in known, f"{where}, Table: not one of the Gold tables.")
+        check(filled(row.get("Description")), f"{where}, Description: missing.")
+        if kind not in TEST_TYPES:
+            check(False, f"{where}: unknown Test type. Use {', '.join(SHORT_NAMES)} or the name of an OpenMetadata "
+                         "test, written exactly so.")
+        elif kind.startswith("column"):
+            check((table, column) in listed, f"{where}, Column: this test needs a column listed for its table in Gold columns.")
+        else:
+            check(not column, f"{where}, Column: leave it empty, this test is about the whole table.")
+    return found
+
+
+def bullets(found):
+    return "\n\n" + "\n".join(f"- {problem}" for problem in found)
+
+
+def review_message(product):
+    """What the governor has to know before deciding."""
+    found = problems(product)
+    if found:
+        return ("**In review, but the request was edited and is no longer valid.** Do not approve it as it is: "
+                "correct it here first, or send it back." + bullets(found))
+    extension = product.get("extension") or {}
+    group = extension.get("accessGroup")
+    if extension.get("targetProduct") or (isinstance(group, str) and len(group) <= 64 and re.fullmatch(GROUP, group)):
+        return "**In review** by the Data Governance Office."
+    return ("**In review** by the Data Governance Office. Before deciding, the office sets one of these, otherwise the "
+            "task comes back:\n\n"
+            "- For a new product, Access group: at most 64 letters, digits, `_`, `.` and `-`, starting with a letter.\n"
+            "- To add to an existing product, Target product.")
+
+
+def reset_message(product):
+    """Why ready for review went back to No."""
+    found = problems(product)
+    if found:
+        return "**Not submitted.** Correct this, then set Ready for review to Yes:" + bullets(found)
+    if product.get("entityStatus") == "Rejected":
+        return ("**Sent back by the Data Governance Office.** Read the comment on its task, correct the request, then "
+                "set Ready for review to Yes.")
+    return ("**Not submitted**, and no mistake was found in the form. Set Ready for review to Yes again. If this message "
+            "comes back, ask a platform administrator.")
+
+
+def failure_message(ident, error):
+    """Why a decided request did not reach GitHub."""
+    if isinstance(error, Refused) and error.problems:
+        return ("**Approved, but it cannot be built.** A decided request can no longer be corrected: ask a platform "
+                "administrator to delete it, then file it again without these mistakes:" + bullets(error.problems))
+    if isinstance(error, ValueError) and not isinstance(error, (json.JSONDecodeError, UnicodeError)):
+        return f"**Blocked:** {error}. Ask a platform administrator, with request ID {ident}."
+    return ("**Technical problem, nothing to correct in the request.** It is tried again every 5 minutes. If this message "
+            f"stays, give a platform administrator this request ID: {ident}.")
+
+
+def say(om, product, message, **values):
+    """Save a message, with other fields if any.
+
+    A message alone is skipped when it is already there: each save is a new version of the product."""
+    if values or (product.get("extension") or {}).get("workflowMessage") != message:
+        om.set(product["id"], **values, workflowMessage=message)
+
+
 def fenced(content, indent="", language="text"):
     """A block GitHub shows as written: no formatting, no notification."""
     # A lone carriage return also ends a Markdown line, and would escape the indentation.
@@ -306,9 +437,9 @@ def handle(om, gh, product, create_repo):
     """Open the issue of a decided request and return its link."""
     try:
         version = decided_version(om, product["id"], product["entityStatus"])
-    except NotDecided:
+    except NotDecided as error:
         # Reported once: an owner can set ready on a decided product, and must not make every run fail.
-        om.set(product["id"], "readyForReview", ["No"])
+        say(om, product, failure_message(product["id"], error), readyForReview=["No"])
         raise
     extension = version.get("extension") or {}
     target = None
@@ -318,17 +449,21 @@ def handle(om, gh, product, create_repo):
             raise ValueError("targetProduct: missing")
         target = om.product(reference["id"])
         version = {**version, "extension": {**extension, "targetProduct": target}}
-    request = to_request(version)
+    try:
+        request = to_request(version)
+    except ValueError as error:
+        raise Refused(str(error), problems(version)) from None
     if target:
         url = (target.get("extension") or {}).get("repository")
         repo = repository(url, "repository of the target product")
     else:
         url = create_repo(request)
         repo = repository(url, "repository")
-        om.set(product["id"], "repository", url)
+        om.set(product["id"], repository=url)
     link = ensure_issue(gh, repo, request)
     kit_error(product["id"]).unlink(missing_ok=True)  # of an earlier run; it can quote the request
-    om.set(product["id"], "requestIssue", link)
+    say(om, product, f"**Approved.** Engineers take over from here: [follow the work on GitHub]({link}).",
+        requestIssue=link)
     return link
 
 
@@ -350,6 +485,27 @@ def issue_writer(om, product):
     return writer
 
 
+def announce(announcer, gh, product):
+    """Say that the latest version of a product is published: its `ci` passed the quality gates, then every later check."""
+    # The repo comes from the issue link, which this script wrote: owners can edit the repository field.
+    repo = repository(issue(product).partition("/issues/")[0], "requestIssue")
+    try:
+        runs = json.loads(gh(["api", f"repos/{repo}/actions/workflows/ci.yml/runs?branch=main&status=success&per_page=20"]))
+    except CommandFailed as error:
+        if error.status == 404:  # the repo or its ci was deleted
+            return
+        if error.status != 403:
+            raise
+        print(f"request {product['id']}: publication not checked: the GitHub key needs the Actions read permission")
+        return
+    # A pull request can succeed without deploying, and its branch can be called main too.
+    last = next((run for run in runs["workflow_runs"] if run["event"] in ("push", "workflow_dispatch")), None)
+    if last and f"({last['html_url']})" not in ((product.get("extension") or {}).get("workflowMessage") or ""):
+        say(announcer, product, f"**Published.** All quality gates passed on {last['updated_at'][:10]}: the data is ready "
+                                f"to use. Engineers can [see the deployment]({last['html_url']}).")
+        print(f"request {product['id']}: published")
+
+
 def stale(product, now):
     """Not decided, and unchanged long enough for the workflow to have looked at it."""
     # A new product starts Unprocessed.
@@ -357,8 +513,8 @@ def stale(product, now):
             and now - product["updatedAt"] / 1000 >= 120)
 
 
-def sync(om, gh, now, create_repo):
-    """Handle every request that is ready and has no issue; return how many failed."""
+def sync(om, gh, now, create_repo, announcer=None):
+    """Handle every request that is ready and has no issue, and announce what is published; return how many failed."""
     failed = 0
     started = time.monotonic()
     for product in om.products():
@@ -370,19 +526,33 @@ def sync(om, gh, now, create_repo):
                 # OpenMetadata has no right for one custom field, so an owner can fill in this one.
                 if issue_writer(om, product) != BOT:
                     print(f"request {ident}: skipped: its Request issue was not set by this script, empty it to go on")
+                    say(om, product, "**Stopped:** Request issue was not filled in by the platform. Empty that field to go on.")
+                elif announcer and status == "Approved":
+                    try:
+                        announce(announcer, gh, product)
+                    except Exception as error:  # the request itself is fine: keep its message
+                        failed += 1
+                        print(f"request {ident}: publication not announced: {type(error).__name__}")
+            elif status == "In Review":
+                say(om, product, review_message(product))
             elif status in ("Approved", "Archived"):
                 print(f"request {ident}: issue {handle(om, gh, product, create_repo)}")
             elif stale(product, now.timestamp()):
                 # The list may be old by now: resetting a request sent to review would lose its approval.
                 fresh = om.product(ident)
                 if ready(fresh) and stale(fresh, now.timestamp() + time.monotonic() - started):
-                    om.set(ident, "readyForReview", ["No"])
+                    say(om, fresh, reset_message(fresh), readyForReview=["No"])
                     print(f"request {ident}: ready reset to No")
         except Exception as error:  # one bad request must not block the others
             failed += 1
             # Other messages could quote the request: only ours and the HTTP status are shown.
             safe = isinstance(error, (ValueError, RuntimeError, urllib.error.HTTPError))
             print(f"request {ident}: failed: {error if safe else type(error).__name__}")
+            if not isinstance(error, NotDecided):  # said with the reset
+                try:
+                    say(om, product, failure_message(ident, error))
+                except Exception as unsaved:
+                    print(f"request {ident}: its message was not saved: {type(unsaved).__name__}")
     return failed
 
 
@@ -463,7 +633,7 @@ def new_repo(request):
 
 def main():
     try:
-        return 1 if sync(OpenMetadata(), gh, datetime.now(timezone.utc), new_repo) else 0
+        return 1 if sync(OpenMetadata(), gh, datetime.now(timezone.utc), new_repo, OpenMetadata("OM_ANNOUNCER_TOKEN")) else 0
     except OSError as error:
         print(f"OpenMetadata is unavailable: {type(error).__name__}")
         return 1

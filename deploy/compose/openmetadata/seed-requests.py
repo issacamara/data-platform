@@ -1,4 +1,4 @@
-"""Create the data request form, its approval workflow and the request-sync bot. Safe to re-run."""
+"""Create the data request form, its approval workflow, and the bots and alerts of request-sync.py. Safe to re-run."""
 import json
 import os
 import urllib.error
@@ -6,6 +6,7 @@ import urllib.request
 
 API = "http://127.0.0.1:8585/api/v1"
 BOT = "request-sync"
+ANNOUNCER = "publish-announcer"
 NO_PERSONAL = " Do not include personal or confidential data."
 
 
@@ -44,6 +45,9 @@ FIELDS = [
      "Data Governance Office, to add to an existing product instead: that product. Example: churn."),
     ("readyForReview", "Ready for review", "enum", choice("No", "Yes"),
      "Set to Yes when the request is complete, to send it for review. Example: Yes."),
+    ("workflowMessage", "Workflow message", "markdown", None,
+     "Filled by the platform, leave empty: what happened to this request and what to do next, a few minutes after each "
+     "step. Example: Not submitted. Quality metrics, row 2: unknown Test type."),
     ("requestIssue", "Request issue", "string", None,
      "Filled by the platform, leave empty: the GitHub issue of this request. "
      "Example: https://github.com/example/dp-telecom-churn/issues/1."),
@@ -83,11 +87,12 @@ api("PUT", "policies", {"name": "RequestSyncPolicy", "rules": [
     {"name": "RequestSyncTeamRule", "effect": "allow", "operations": ["ViewAll"], "resources": ["team"]}]})
 role = api("PUT", "roles", {"name": "RequestSync", "policies": ["RequestSyncPolicy"]})["id"]
 # The server keeps the existing token on a re-run; botName is what lets the second PUT through.
-api("PUT", "users", {"name": BOT, "email": f"{BOT}@open-metadata.org", "isBot": True, "botName": BOT,
-                     "authenticationMechanism": {"authType": "JWT", "config": {"JWTTokenExpiry": "Unlimited"}}})
-api("PUT", "bots", {"name": BOT, "botUser": BOT})
-# New bots also get DefaultBotRole, which can edit descriptions and tags: keep only our role.
-patch(f"users/{api('GET', f'users/name/{BOT}')['id']}", "add", "/roles", [{"id": role, "type": "role"}])
+for bot in (BOT, ANNOUNCER):
+    api("PUT", "users", {"name": bot, "email": f"{bot}@open-metadata.org", "isBot": True, "botName": bot,
+                         "authenticationMechanism": {"authType": "JWT", "config": {"JWTTokenExpiry": "Unlimited"}}})
+    api("PUT", "bots", {"name": bot, "botUser": bot})
+    # New bots also get DefaultBotRole, which can edit descriptions and tags: keep only our role.
+    patch(f"users/{api('GET', f'users/name/{bot}')['id']}", "add", "/roles", [{"id": role, "type": "role"}])
 
 # Two workflows on data products would both act on a request.
 try:
@@ -102,6 +107,25 @@ for node in workflow["nodes"]:
         # OpenMetadata wants each rule as text; the file keeps it readable.
         node["config"]["rules"] = json.dumps(node["config"]["rules"])
 api("PUT", "governance/workflowDefinitions", workflow)
+
+
+def alert(name, label, description, writers, *destinations):
+    """Email what these accounts write on a data product. OpenMetadata skips it while its settings have no mail server."""
+    api("PUT", "events/subscriptions", {
+        "name": name, "displayName": label, "description": description, "alertType": "Notification",
+        "resources": ["dataProduct"], "trigger": {"triggerType": "RealTime"}, "enabled": True,
+        "input": {"filters": [{"name": "filterByUpdaterName", "effect": "include", "prefixCondition": "AND",
+                               "arguments": [{"name": "updateByUserList", "input": writers}]}]},
+        "destinations": [{"category": category, "type": "Email", "config": config} for category, config in destinations]})
+
+
+# The governor is named, because a team is only mailed at an address of its own.
+alert("DataRequestMessages", "Data request messages",
+      "Emails the owners of a data request and the data governor when its Workflow message changes.",
+      [BOT, ANNOUNCER], ("Owners", {"sendToOwners": True}), ("Users", {"receivers": ["data-governor"]}))
+alert("DataProductPublished", "Data product published",
+      "Emails the followers of a data product when a new version passed every quality gate and is published.",
+      [ANNOUNCER], ("Followers", {"sendToFollowers": True}))
 
 for name in ("network", "churn", "usage", "customers"):
     try:

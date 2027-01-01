@@ -2,11 +2,14 @@
 import base64
 import copy
 import json
+import os
+import runpy
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 API = "http://127.0.0.1:8585/api/v1"
 OWNER_FIELDS = {
@@ -24,7 +27,7 @@ OWNER_FIELDS = {
                                  "Description": "One row per region and month"}]},
     "readyForReview": ["No"],
 }
-PROPERTIES = {*OWNER_FIELDS, "accessGroup", "targetProduct", "requestIssue", "repository"}
+PROPERTIES = {*OWNER_FIELDS, "accessGroup", "targetProduct", "requestIssue", "repository", "workflowMessage"}
 
 
 def call(token, method, path, body=None):
@@ -56,9 +59,9 @@ def add(field, value):
     return {"op": "add", "path": f"/extension/{field}", "value": value}
 
 
-def bot_token(admin):
+def bot_token(admin, name="request-sync"):
     # Fetched as Task 4's playbook will: an admin reads the bot's token.
-    bot_id = ok(admin, "GET", "users/name/request-sync")["id"]
+    bot_id = ok(admin, "GET", f"users/name/{name}")["id"]
     return ok(admin, "GET", f"users/token/{bot_id}")["JWTToken"]
 
 
@@ -93,6 +96,18 @@ def form():
     ok(bot, "PATCH", path, [add("requestIssue", "https://github.com/example/demo/issues/1")])
     status, _ = call(bot, "PATCH", path, [{"op": "replace", "path": "/description", "value": "changed"}])
     assert status == 403, f"request-sync changed the description: {status}"
+
+    announcer = bot_token(admin, "publish-announcer")
+    ok(announcer, "PATCH", path, [add("workflowMessage", "**Published.**")])
+    status, _ = call(announcer, "PATCH", path, [{"op": "replace", "path": "/description", "value": "changed"}])
+    assert status == 403, f"publish-announcer changed the description: {status}"
+    followers = ok(admin, "GET", "events/subscriptions/name/DataProductPublished")
+    assert followers["enabled"] and [to["category"] for to in followers["destinations"]] == ["Followers"], followers
+
+    # One alert after two installs, and no mail server: OpenMetadata then skips the emails.
+    alert = ok(admin, "GET", "events/subscriptions/name/DataRequestMessages")
+    assert alert["enabled"] and len(alert["destinations"]) == 2, alert
+    assert "request-sync" in json.dumps(alert["filteringRules"]), alert["filteringRules"]
     print("form: ok")
 
 
@@ -239,6 +254,10 @@ def workflow():
     # A column test next to the table tests, on the other table.
     tables["qualityMetrics"]["rows"].append({**tables["qualityMetrics"]["rows"][1], **COLUMN_TEST,
                                              "Parameters": "none"})
+    found = ok(admin, "GET", "governance/workflowDefinitions?limit=100")["data"]
+    shown = [item.get("displayName") for item in found if item["name"] == "DataRequestWorkflow"]
+    assert shown == ["OMEA DP Workflow"], shown
+
     product, task = submit(ready_fields(**tables), **LONGEST)
     assert len(product["name"]) == 40, product["name"]
     path = f"dataProducts/{product['id']}"
@@ -275,6 +294,23 @@ def workflow():
             "the requester gave the task to a colleague")
     refused(owner, "POST", f"tasks/{given_task['id']}/close", {}, "the requester closed the task")
 
+    # The script's own checks, on what the server really answers to its bot.
+    script = runpy.run_path(str(Path(__file__).resolve().parents[1] / "compose/openmetadata/request-sync.py"))
+    os.environ["OM_TOKEN"] = bot_token(admin)
+    om = script["OpenMetadata"]()
+    assert script["problems"](om.product(product["id"])) == [], script["problems"](om.product(product["id"]))
+    for what, request in incomplete.items():
+        assert bool(script["problems"](om.product(request["id"]))) == (what != "ready is No"), f"{what}: wrong message"
+
+    # A message, as request-sync writes it: with the reset on a draft, alone on a request in review.
+    bot = bot_token(admin)
+    told = incomplete["an unknown test type"]
+    ok(bot, "PATCH", f"dataProducts/{told['id']}", [add("readyForReview", ["No"]), add("workflowMessage", "- row 1")])
+    ok(bot, "PATCH", path, [add("workflowMessage", "In review")])
+    time.sleep(10)
+    assert [open_task["id"] for open_task in tasks(product)] == [task["id"]], "a message changed the office's task"
+    assert status(told) == told["entityStatus"] and not tasks(told), "a message started a review"
+
     # New product: only with a valid access group.
     decided = []
     for group in (None, "Retention team"):
@@ -289,13 +325,13 @@ def workflow():
     wait_status(product, "Approved")
     assert_decided_by_governor(product, "Approved")
     # What request-sync reads to check the decision, with its own rights.
-    bot = bot_token(admin)
     team = ok(bot, "GET", "teams/name/DataGovernanceOffice?fields=users")
     assert {user["name"] for user in team["users"]} >= {"data-governor"}, team
     ok(bot, "GET", f"{path}/versions")
     refused(bot, "PATCH", f"teams/{team['id']}", [{"op": "add", "path": "/description", "value": "changed"}],
             "request-sync edited a team")
-    ok(bot, "PATCH", path, [add("requestIssue", "https://github.com/example/demo/issues/1")])
+    ok(bot, "PATCH", path, [add("requestIssue", "https://github.com/example/demo/issues/1"),
+                            add("workflowMessage", "Approved")])
     time.sleep(10)
     assert status(product) == "Approved" and not tasks(product), "saving requestIssue restarted the review"
 

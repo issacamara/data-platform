@@ -81,23 +81,25 @@
       register: login
       no_log: true
 
-    - name: Find the script's bot
+    - name: Find the script's bots
       ansible.builtin.uri:
-        url: "{{ api }}/users/name/request-sync"
+        url: "{{ api }}/users/name/{{ item }}"
         headers:
           Authorization: "Bearer {{ login.json.accessToken }}"
+      loop: [request-sync, publish-announcer]
       register: bot
       no_log: true
 
-    - name: Read the bot's token
+    - name: Read their tokens
       ansible.builtin.uri:
-        url: "{{ api }}/users/token/{{ bot.json.id }}"
+        url: "{{ api }}/users/token/{{ item.json.id }}"
         headers:
           Authorization: "Bearer {{ login.json.accessToken }}"
+      loop: "{{ bot.results }}"
       register: bot_token
       no_log: true
 
-    - name: Write both keys for root only
+    - name: Write the keys for root only
       ansible.builtin.copy:
         dest: "{{ keys }}/{{ item.name }}"
         content: "{{ item.value }}"
@@ -106,7 +108,8 @@
         mode: '0600'
       loop:
         - {name: github-token, value: "{{ github_key }}"}
-        - {name: openmetadata-token, value: "{{ bot_token.json.JWTToken }}"}
+        - {name: openmetadata-token, value: "{{ bot_token.results[0].json.JWTToken }}"}
+        - {name: announcer-token, value: "{{ bot_token.results[1].json.JWTToken }}"}
       no_log: true
 
     - name: Install the script
@@ -134,8 +137,9 @@
           Environment=HOME=%C/data-requests
           LoadCredential=github-token:{{ keys }}/github-token
           LoadCredential=openmetadata-token:{{ keys }}/openmetadata-token
+          LoadCredential=announcer-token:{{ keys }}/announcer-token
           ExecStart=/bin/sh -euc 'GH_TOKEN=$$(cat %d/github-token); OM_TOKEN=$$(cat %d/openmetadata-token); \
-            export GH_TOKEN OM_TOKEN; exec /usr/bin/python3 -u /opt/platform/request-sync.py'
+            OM_ANNOUNCER_TOKEN=$$(cat %d/announcer-token); export GH_TOKEN OM_TOKEN OM_ANNOUNCER_TOKEN; exec /usr/bin/python3 -u /opt/platform/request-sync.py'
           TimeoutStartSec=10min
 
     - name: Describe the timer
