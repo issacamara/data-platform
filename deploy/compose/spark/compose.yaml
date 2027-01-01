@@ -5,6 +5,7 @@ services:
     restart: unless-stopped
     command: [sleep, infinity]
     environment:
+      OPENMETADATA_URL: ${OPENMETADATA_URL:-}
       OPENMETADATA_USER: ${OPENMETADATA_USER:-}
       OPENMETADATA_PASSWORD: ${OPENMETADATA_PASSWORD:-}
       AWS_ACCESS_KEY_ID: hadoop

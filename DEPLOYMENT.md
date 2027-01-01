@@ -374,7 +374,16 @@ terraform -chdir=infra/gcp import google_compute_firewall.openmetadata_internal 
 
 With the catalog running, use `bootstrap-demo.yml` on `main` with `install_analytics=true` and `install_airflow=true` to refresh the Spark runner and SSH wrapper. From the Spark container, check a TCP connection to `dp-openmetadata.<suffix>:8585`, where `<suffix>` is `<zone>.c.<project>.internal`.
 
-Trigger a product DAG. Check that `dq.bronze`, `dq.silver`, and `dq.gold` pass. Check the gold task log for `dq scores not pushed`, and the OpenMetadata gold table for a `Data quality:` line. Verify `dp_customer_profile`, `dp_network_usage`, `dp_billing_invoices`, and `dp_churn_risk` stay unpaused.
+Every run of a product DAG, scheduled or not, ends with two tasks that update OpenMetadata:
+
+| Task | Runs | Sends |
+| --- | --- | --- |
+| `catalog.results` | Also after a failed gate | The newest result of each quality rule, on its test case |
+| `catalog.refresh` | Only when every gate passed | When each table was last written, which OpenMetadata needs to check the refresh terms of a data contract |
+
+Tables and test cases are created when the product is deployed, so the first run of a new product sends nothing. When OpenMetadata does not answer, the task is shown as *skipped* and its log says `OpenMetadata was not told`: the data is good, and the next run sends the newest results. The five demo products need no new deployment.
+
+To check it, trigger a product DAG, then open one of its gold tables in OpenMetadata: the test results have the time of the run.
 
 ## 6. Deploy, stop, start and destroy
 

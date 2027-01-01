@@ -29,11 +29,16 @@
     - name: Get the runtime image
       ansible.builtin.import_tasks: tasks/pull-image.yml
 
+    - name: Set internal DNS suffix
+      ansible.builtin.set_fact:
+        demo_dns_suffix: "{{ lookup('ansible.builtin.env', 'TF_VAR_zone') }}.c.{{ lookup('ansible.builtin.env', 'TF_VAR_project') }}.internal"
+
     - name: Configure the role image
       ansible.builtin.copy:
         content: |
           {{ inventory_hostname | upper }}_IMAGE={{ image }}
           {% if inventory_hostname == 'spark' %}
+          OPENMETADATA_URL=http://dp-openmetadata.{{ demo_dns_suffix }}:8585
           {% for key in catalog_env %}
           {{ key }}={{ catalog_secrets[key] | to_json | replace('$', '$$') }}
           {% endfor %}
@@ -47,10 +52,6 @@
         src: "../compose/{{ inventory_hostname }}/compose.yaml"
         dest: /opt/platform/compose.yaml
         mode: '0644'
-
-    - name: Set internal DNS suffix
-      ansible.builtin.set_fact:
-        demo_dns_suffix: "{{ lookup('ansible.builtin.env', 'TF_VAR_zone') }}.c.{{ lookup('ansible.builtin.env', 'TF_VAR_project') }}.internal"
 
 - name: Initialize and start Hive Metastore
   hosts: hive

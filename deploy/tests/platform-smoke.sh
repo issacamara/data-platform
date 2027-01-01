@@ -70,6 +70,11 @@ from pyspark.sql import SparkSession
 
 spark = SparkSession.builder.getOrCreate()
 print(f"product-marker={spark.table('lakehouse.install.allowed').first().marker}")
+# One quality result, as the kit's gates record it, for the tasks that tell OpenMetadata.
+spark.sql("CREATE NAMESPACE IF NOT EXISTS lakehouse.dq")
+spark.sql("""CREATE OR REPLACE TABLE lakehouse.dq.check_results USING iceberg AS SELECT 'smoke' AS data_product, 'gold' AS layer,
+    'orders' AS table_name, 'a rule' AS rule, 0D AS observed, 'mustBe 0' AS expected, 'Success' AS status,
+    CAST(NULL AS string) AS description, current_timestamp() AS check_ts""")
 PY
   python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1], "w").write(sys.argv[2], "setup/marker.py")' \
     "$work/jobs.zip" "$work/jobs/marker.py"
@@ -87,4 +92,7 @@ PY
   docker exec -w /opt/platform airflow timeout 300s docker compose exec -T scheduler airflow dags test dp_smoke \
     > "$work/product.log" 2>&1 || { tail -n 80 "$work/product.log"; exit 1; }
   grep -F 'product-marker=42' "$work/product.log"
+  # There is no OpenMetadata here: the results are read, then the task is skipped and the run still succeeds.
+  grep -F '1 quality rules read' "$work/product.log"
+  grep -F 'OpenMetadata was not told: URLError' "$work/product.log"
 fi
