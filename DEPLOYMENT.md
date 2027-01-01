@@ -232,7 +232,7 @@ It is requested, approved, filled and deployed from the web. It needs the platfo
 
 | Step | Where | Action | Expected |
 |---|---|---|---|
-| 1. Request | OpenMetadata, `network-owner` | Create data product `outages` in `network` with the datasets `outage_incidents` (one row per `outage_id`) and `outages_by_region` (one row per region and month), the columns of [`demo/products/network-outages/request.json`](demo/products/network-outages/request.json), *Ready for review* = Yes | An incomplete request does not reach the office |
+| 1. Request | OpenMetadata, `network-owner` | Create data product `outages` in `network` with the datasets `outage_incidents` (one row per `outage_id`) and `outages_by_region` (one row per region and month), the columns of [`demo/products/network-outages/request.json`](demo/products/network-outages/request.json) (type each classification as `Public`, `Internal`, `Confidential`, `PII` or `Restricted`; the file's lowercase values are refused), *Ready for review* = Yes | An incomplete request does not reach the office |
 | 2. Approve | OpenMetadata, `data-governor` | Set *Access group* to `grp_network_consumers`, approve the task | Status *Approved*; the owner could not approve it |
 | 3. Project | GitHub, up to 5 minutes later | Open `dp-network-outages` and set up its `demo` environment as its issue says | A new repository and an issue |
 | 4. Fill | Its Actions tab, `demo`, `fill` (and `key` if asked) | Made-up data is committed and `ci` deploys it | `ci` is green |
