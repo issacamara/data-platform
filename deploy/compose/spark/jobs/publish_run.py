@@ -39,7 +39,7 @@ def connect():
             data=None if body is None else json.dumps(body).encode(), headers={"Content-Type": kind, **(headers or login)})
         try:
             with urllib.request.urlopen(request, timeout=20) as response:
-                return json.load(response)
+                return json.loads(response.read() or "null")  # some writes are answered with nothing
         except urllib.error.HTTPError as error:
             if error.code == 404 and method == "GET":
                 return None
