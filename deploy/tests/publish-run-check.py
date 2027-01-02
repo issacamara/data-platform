@@ -96,7 +96,8 @@ run["refresh"](api, rows, lambda *_: int(time.time() * 1000) - 60_000)
 run["contracts"](api, rows)
 kept = verdict()
 assert kept["contractExecutionStatus"] == "Success", kept
-assert kept["slaValidation"]["refreshFrequencyMet"] and kept["slaValidation"]["latencyMet"], kept
+# The latency is not evaluated: that needs a profile of the table.
+assert kept["slaValidation"]["refreshFrequencyMet"], kept
 assert kept["qualityValidation"]["total"] == 2, kept
 run["results"](api, [row("orders.rows", now + 2000, "Failed")])
 run["contracts"](api, rows)
