@@ -378,12 +378,12 @@ Every run of a product DAG, scheduled or not, ends with two tasks that update Op
 
 | Task | Runs | Sends |
 | --- | --- | --- |
-| `catalog.results` | Also after a failed gate | The newest result of each quality rule, on its test case |
-| `catalog.refresh` | Only when every gate passed | When each table was last written, then whether the data contract of each gold table is kept: schema, quality tests and refresh terms |
+| `catalog.results` | Also after a failed gate | How the run and each of its jobs ended, on the product's pipeline (service `airflow`), and the newest result of each quality rule, on its test case |
+| `catalog.refresh` | Only when every gate passed | When each table was last written, its number of rows and its size, then whether the data contract of each gold table is kept (schema, quality tests and refresh terms), and the pipeline on the lineage links between its tables |
 
 After a failed gate the contracts keep their last result, because consumers keep the earlier data. A failed rule of severity `warning` lowers a contract's quality score but does not fail it, as it does not stop the run. OpenMetadata's own nightly check of contracts is turned off: it has no test runner here and would mark them *Aborted*. So when a product stops running, its contract keeps its last result: look at its date.
 
-Tables, test cases and contracts are created when the product is deployed, so the first run of a new product sends nothing. When OpenMetadata does not answer, the task is shown as *skipped* and its log says `OpenMetadata was not told`: the data is good, and the next run sends the newest results. The five demo products need no new deployment.
+Tables, test cases and contracts are created when the product is deployed, so the first run of a new product sends only how it ended. A deployment rewrites the product's lineage links without the pipeline: the next run names it again. When OpenMetadata does not answer, the task is shown as *skipped* and its log says `OpenMetadata was not told`: the data is good, and the next run sends the newest results. The five demo products need no new deployment.
 
 To check it, trigger a product DAG, then open one of its gold tables in OpenMetadata: the test results have the time of the run.
 

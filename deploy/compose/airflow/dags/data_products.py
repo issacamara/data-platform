@@ -47,12 +47,17 @@ def build(product):
             if previous:
                 previous >> task
             previous = task
+        # What OpenMetadata shows of this run: when it was due, and how each job ended.
+        jobs = [f"{job['layer']}.{job['name']}" for job in product["jobs"]]
+        ended = ("{% set states = ti.get_task_states(dag_id=dag.dag_id, run_ids=[run_id])[run_id] %}"
+                 f"publish-run results {product['id']} {{{{ (dag_run.run_after.timestamp() * 1000) | int }}}}"
+                 + "".join(f" {name}.{{{{ states['{name}'] }}}}" for name in jobs))
         # Results also after a failed gate. The refresh times only after success, and last: Airflow takes the run's state
         # from its last task, and one that always runs would turn a failed run green. Exit code 99 skips: see publish_run.py.
         results, refresh = (
-            SSHOperator(task_id=f"catalog.{what}", ssh_conn_id="spark_ssh", command=f"publish-run {what} {product['id']}",
-                        cmd_timeout=300, skip_on_exit_code=99, **options)
-            for what, options in (("results", {"trigger_rule": "all_done"}), ("refresh", {})))
+            SSHOperator(task_id=f"catalog.{what}", ssh_conn_id="spark_ssh", cmd_timeout=300, skip_on_exit_code=99, **options)
+            for what, options in (("results", {"command": ended, "trigger_rule": "all_done"}),
+                                  ("refresh", {"command": f"publish-run refresh {product['id']}"})))
         previous >> results >> refresh
         previous >> refresh
     return dag
