@@ -80,7 +80,7 @@ def contract(sla):
 
 
 def verdict():
-    found = api("GET", "dataContracts/name/runcheck_orders?fields=latestResult")
+    found = api("GET", f"dataContracts/name/{TABLE}.dataContract_runcheck_orders?fields=latestResult")
     full = api("GET", f"dataContracts/{found['id']}/results/latest")
     assert full["contractExecutionStatus"] == found["latestResult"]["status"], (found["latestResult"], full)
     print("contract:", json.dumps(full))
