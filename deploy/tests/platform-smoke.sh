@@ -93,6 +93,7 @@ PY
     > "$work/product.log" 2>&1 || { tail -n 80 "$work/product.log"; exit 1; }
   grep -F 'product-marker=42' "$work/product.log"
   # There is no OpenMetadata here: the results are read, then the task is skipped and the run still succeeds.
+  grep -E 'publish-run results smoke [0-9]{13} setup\.marker\.success' "$work/product.log"
   grep -F '1 quality rules read' "$work/product.log"
   grep -F 'OpenMetadata was not told: URLError' "$work/product.log"
 fi

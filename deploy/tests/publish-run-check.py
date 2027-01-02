@@ -1,4 +1,4 @@
-"""publish_run.py against a running OpenMetadata: results and refresh times arrive once, and nothing else changes."""
+"""publish_run.py against a running OpenMetadata: what it sends arrives once, and nothing else changes."""
 import json
 import os
 import runpy
@@ -59,10 +59,42 @@ assert last("orders_rows")["testCaseStatus"] == "Success", last("orders_rows")
 path = f"tables/name/{TABLE}?fields=lifeCycle"
 version = api("GET", path)["version"]
 for written, expected in ((now, now), (now + 5000, now + 5000), (now, now + 5000)):
-    run["refresh"](api, rows, lambda *_: written)
+    run["refresh"](api, rows, lambda *_: (written, 42, 1234))
     table = api("GET", path)
     assert table["lifeCycle"]["updated"]["timestamp"] == expected, table["lifeCycle"]
 assert table["version"] == version, "a refresh time made a new version of the table"
+profile = api("GET", f"tables/{TABLE}/tableProfile/latest")["profile"]
+assert (profile["rowCount"], profile["sizeInByte"]) == (42, 1234), profile
+
+# Two runs, the second reported twice as after a cleared task, and a description a person wrote.
+PIPELINE = "airflow.dp_runcheck_orders"
+minute = int(time.time() // 60) * 60_000
+run["record"](api, "runcheck-orders", str(minute - 120_000), "silver.orders.success", "dq.silver.success")
+pipeline = api("GET", f"pipelines/name/{PIPELINE}")
+api("PATCH", f"pipelines/{pipeline['id']}", [{"op": "add", "path": "/description", "value": "by a person"}])
+for state in ("failed", "success"):
+    run["record"](api, "runcheck-orders", str(minute - 60_000), f"silver.orders.{state}", "dq.silver.upstream_failed",
+                  "gold.orders.upstream_failed")
+pipeline = api("GET", f"pipelines/name/{PIPELINE}?fields=tasks,pipelineStatus")
+assert pipeline["description"] == "by a person", pipeline
+assert [task["name"] for task in pipeline["tasks"]] == ["silver.orders", "dq.silver", "gold.orders"], pipeline
+assert pipeline["pipelineStatus"]["executionStatus"] == "Failed", pipeline
+runs = api("GET", f"pipelines/{PIPELINE}/status?startTs={minute - 600_000}&endTs={minute + 600_000}")["data"]
+assert sorted((one["timestamp"], one["executionStatus"], one["taskStatus"][0]["executionStatus"]) for one in runs) == [
+    (minute - 120_000, "Successful", "Successful"), (minute - 60_000, "Failed", "Successful")], runs
+
+# The link as the kit publishes it: naming the pipeline keeps the rest of it.
+source = api("PUT", "tables", {"name": "raw_orders", "databaseSchema": "trino.lakehouse.runcheck_gold",
+                               "columns": [{"name": "id", "dataType": "INT"}]})
+api("PUT", "lineage", {"edge": {"fromEntity": {"id": source["id"], "type": "table"}, "toEntity": {"id": table["id"], "type": "table"},
+                                "lineageDetails": {"source": "Manual", "description": "declared"}}})
+run["lineage"](api, "runcheck-orders", rows)
+link = api("GET", f"lineage/getLineageEdge/{source['id']}/{table['id']}")["edge"]
+assert (link["pipeline"]["id"], link["source"], link["description"]) == (pipeline["id"], "Manual", "declared"), link
+patches = []
+run["lineage"](lambda method, *rest: (patches.append(rest) if method == "PATCH" else None, api(method, *rest))[1],
+               "runcheck-orders", rows)
+assert not patches, f"a known link was sent again: {patches}"
 
 # The installation ran twice and the server restarted: the nightly check that would replace our results stays off.
 schedule = api("GET", "apps/name/DataContractValidationApplication")["appSchedule"]
@@ -92,7 +124,7 @@ contract(daily)
 run["contracts"](api, rows)
 missed = verdict()
 assert missed["contractExecutionStatus"] == "Failed" and missed["qualityValidation"]["failed"] == 0, missed
-run["refresh"](api, rows, lambda *_: int(time.time() * 1000) - 60_000)
+run["refresh"](api, rows, lambda *_: (int(time.time() * 1000) - 60_000, 43, 1234))
 run["contracts"](api, rows)
 kept = verdict()
 assert kept["contractExecutionStatus"] == "Success", kept

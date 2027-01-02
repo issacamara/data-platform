@@ -73,9 +73,11 @@
               exec timeout 3600s docker compose exec -T spark /opt/spark/bin/spark-submit /opt/spark/jobs/run_product.py "$@" </dev/null ;;
             publish-run)
               shift
-              [ "$#" -eq 2 ] || { echo "usage: publish-run results|refresh PRODUCT" >&2; exit 2; }
+              [ "$#" -ge 2 ] || { echo "usage: publish-run results|refresh PRODUCT [TIME JOB.STATE...]" >&2; exit 2; }
               case "$1" in results|refresh) ;; *) echo "rejected argument" >&2; exit 2 ;; esac
-              case "$2" in ''|.*|*[!a-z0-9._-]*) echo "rejected argument" >&2; exit 2 ;; esac
+              for arg in "$@"; do
+                case "$arg" in ''|.*|*[!a-z0-9._-]*) echo "rejected argument" >&2; exit 2 ;; esac
+              done
               exec timeout 280s docker compose exec -T spark /opt/spark/bin/spark-submit /opt/spark/jobs/publish_run.py "$@" </dev/null ;;
             *) echo "unknown job" >&2; exit 2 ;;
           esac

@@ -77,16 +77,85 @@ class ResultsTest(unittest.TestCase):
 class RefreshTest(unittest.TestCase):
     def test_each_table_gets_the_time_it_was_written(self):
         om = Catalog()
-        written = mock.Mock(return_value=5000)
+        written = mock.Mock(return_value=(5000, 42, 1234))
         quiet(RUN["refresh"], om, [row(), row(rule="another"), row(table_name="new")], written)
         written.assert_called_once_with("sales_gold", "orders")
-        self.assertEqual(om.writes, [("PATCH", "tables/t1", [
-            {"op": "add", "path": "/lifeCycle", "value": {"updated": {"timestamp": 5000, "accessedByAProcess": "sales.orders"}}}])])
+        patch, (method, path, body) = om.writes
+        self.assertEqual(patch, ("PATCH", "tables/t1", [
+            {"op": "add", "path": "/lifeCycle", "value": {"updated": {"timestamp": 5000, "accessedByAProcess": "sales.orders"}}}]))
+        self.assertEqual((method, path), ("PUT", "tables/t1/tableProfile"))
+        self.assertEqual((body["tableProfile"]["rowCount"], body["tableProfile"]["sizeInByte"]), (42, 1234))
+        self.assertEqual(body["columnProfile"], [])  # OpenMetadata fails without it
 
     def test_a_table_never_written_has_no_time(self):
         om = Catalog()
-        quiet(RUN["refresh"], om, [row()], lambda *_: None)
+        quiet(RUN["refresh"], om, [row()], lambda *_: (None, 0, None))
         self.assertEqual(om.writes, [])
+
+
+class RunTest(unittest.TestCase):
+    TASKS = [{"name": "silver.orders", "downstreamTasks": ["dq.silver"]}, {"name": "dq.silver", "downstreamTasks": []}]
+
+    def report(self, *jobs, pipeline=None, service=None):
+        sent = []
+
+        def om(method, path, body=None):
+            if method == "GET":
+                return pipeline if path.startswith("pipelines/") else service
+            sent.append((method, path, body))
+
+        quiet(RUN["record"], om, "sales-orders", "1700000000000", *jobs)
+        return sent
+
+    def test_the_first_run_creates_the_pipeline(self):
+        service, pipeline, (method, path, body) = self.report("silver.orders.success", "dq.silver.success")
+        self.assertEqual(service, ("PUT", "services/pipelineServices", {"name": "airflow", "serviceType": "Airflow"}))
+        self.assertEqual(pipeline, ("PUT", "pipelines", {"name": "dp_sales_orders", "service": "airflow", "tasks": self.TASKS}))
+        self.assertEqual((method, path), ("PUT", "pipelines/airflow.dp_sales_orders/status"))
+        self.assertEqual((body["timestamp"], body["executionStatus"]), (1700000000000, "Successful"))
+        self.assertGreater(body["endTime"], body["timestamp"])
+
+    def test_a_failed_run(self):
+        known = {"id": "p1", "tasks": self.TASKS}
+        (_, _, body), = self.report("silver.orders.failed", "dq.silver.upstream_failed", pipeline=known)
+        self.assertEqual(body["executionStatus"], "Failed")
+        self.assertEqual(body["taskStatus"], [{"name": "silver.orders", "executionStatus": "Failed"},
+                                              {"name": "dq.silver", "executionStatus": "Skipped"}])
+
+    def test_changed_jobs_update_the_pipeline_and_nothing_else_of_it(self):
+        patch, _ = self.report("silver.orders.success", "dq.silver.success", pipeline={"id": "p1", "tasks": self.TASKS[:1]})
+        self.assertEqual(patch, ("PATCH", "pipelines/p1", [{"op": "add", "path": "/tasks", "value": self.TASKS}]))
+
+
+class LineageTest(unittest.TestCase):
+    def link(self, *edges, pipeline=True):
+        sent = []
+
+        def om(method, path, body=None):
+            if method == "PATCH":
+                sent.append((path, body))
+            elif path.startswith("pipelines/"):
+                return {"id": "p1"} if pipeline else None
+            elif path.startswith("lineage/"):
+                return {"nodes": [{"id": "raw", "type": "table"}, {"id": "flow", "type": "pipeline"}], "upstreamEdges": list(edges)}
+            else:
+                return {"id": "t1"}
+
+        quiet(RUN["lineage"], om, "sales-orders", [row()])
+        return sent
+
+    def test_the_pipeline_is_added_to_the_links_between_tables(self):
+        # The link from the NiFi flow already starts at a pipeline.
+        (path, body), = self.link({"fromEntity": "raw", "toEntity": "t1", "lineageDetails": {"source": "Manual"}},
+                                  {"fromEntity": "flow", "toEntity": "t1"})
+        self.assertEqual(path, "lineage/table/raw/table/t1")
+        self.assertEqual(body, [{"op": "add", "path": "/pipeline", "value": {"id": "p1", "type": "pipeline"}}])
+
+    def test_a_known_link_is_not_sent_again(self):
+        self.assertEqual(self.link({"fromEntity": "raw", "toEntity": "t1", "lineageDetails": {"pipeline": {"id": "p1"}}}), [])
+
+    def test_without_pipeline(self):
+        self.assertEqual(self.link({"fromEntity": "raw", "toEntity": "t1"}, pipeline=False), [])
 
 
 class ContractTest(unittest.TestCase):
@@ -170,10 +239,16 @@ class MainTest(unittest.TestCase):
 
     def test_contracts_are_checked_after_the_refresh_times(self):
         done = []
-        steps = {name: (lambda *_, name=name: done.append(name)) for name in ("refresh", "contracts")}
+        steps = {name: (lambda *_, name=name: done.append(name)) for name in ("refresh", "contracts", "lineage")}
         with mock.patch.dict(RUN["main"].__globals__, steps):
             self.run_main("refresh", "sales-orders", rows=[row()])
-        self.assertEqual(done, ["refresh", "contracts"])
+        self.assertEqual(done, ["refresh", "contracts", "lineage"])
+
+    def test_the_run_is_recorded_with_its_jobs(self):
+        record = mock.Mock()
+        with mock.patch.dict(RUN["main"].__globals__, record=record):
+            self.run_main("results", "sales-orders", "1700000000000", "gold.x.success")
+        self.assertEqual(record.call_args[0][1:], ("sales-orders", "1700000000000", "gold.x.success"))
 
     def test_openmetadata_down_skips_the_task(self):
         (code, output), _ = self.run_main("results", "sales-orders", rows=[row()],

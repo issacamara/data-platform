@@ -86,7 +86,9 @@ class TestDataProducts(unittest.TestCase):
         jobs = [{"layer": "gold", "name": "x"}, {"layer": "dq", "name": "gold"}]
         _, _, tasks = load({"a": product("sales-orders", jobs=jobs)})
         results, refresh = tasks["catalog.results"], tasks["catalog.refresh"]
-        self.assertEqual(results.options["command"], "publish-run results sales-orders")
+        # Airflow fills in the time and the state of each job: platform-smoke.sh checks it with a real one.
+        self.assertRegex(results.options["command"], r"%}publish-run results sales-orders {{ .*run_after.* }}"
+                                                     r" gold\.x\.{{ states\['gold\.x'\] }} dq\.gold\.{{ states\['dq\.gold'\] }}$")
         self.assertEqual(refresh.options["command"], "publish-run refresh sales-orders")
         # Results also after a failed gate. The refresh, the last task, only after success: it decides the run's state,
         # which a last task that always runs would turn green.
